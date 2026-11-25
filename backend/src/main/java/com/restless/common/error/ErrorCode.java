@@ -39,6 +39,8 @@ public enum ErrorCode {
     RESERVATION_CANNOT_CHECKOUT(HttpStatus.CONFLICT, "결제를 시작할 수 없는 예약입니다."),
     RESERVATION_CANNOT_CANCEL(HttpStatus.CONFLICT, "결제 전 선점 예약만 취소할 수 있습니다."),
     SEAT_LOCK_TIMEOUT(HttpStatus.CONFLICT, "좌석 처리 경합이 발생했습니다. 같은 요청 키로 재시도해 주세요."),
+    TICKET_SCHEDULE_CHANGE_CLOSED(HttpStatus.CONFLICT, "예매가 시작되었거나 선점 이력이 있어 일정을 변경할 수 없습니다."),
+    CONCERT_DELETE_CONFLICT(HttpStatus.CONFLICT, "연결된 데이터가 있어 삭제할 수 없습니다."),
 
     // 경매, 크레딧
     AUCTION_NOT_FOUND(HttpStatus.NOT_FOUND, "경매를 찾을 수 없습니다."),
@@ -86,7 +88,10 @@ public enum ErrorCode {
     MEMBER_LOOKUP_FAILED(HttpStatus.SERVICE_UNAVAILABLE, "회원 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요."),
     ORDER_NOT_PAYABLE(HttpStatus.CONFLICT, "결제할 수 없는 주문입니다."),
     DECLINE_NOT_ALLOWED(HttpStatus.CONFLICT, "결제를 시작한 주문은 포기할 수 없어요."),
-    FAN_MEETING_NOT_EDITABLE(HttpStatus.CONFLICT, "오픈 전 행사만 수정하거나 취소할 수 있습니다.");
+    FAN_MEETING_NOT_EDITABLE(HttpStatus.CONFLICT, "오픈 전 행사만 수정하거나 취소할 수 있습니다."),
+
+    // 드롭 대기열 과부하 (#390)
+    DROP_QUEUE_BUSY(HttpStatus.SERVICE_UNAVAILABLE, "대기열 요청이 몰려 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.");
 
     private final HttpStatus httpStatus;
     private final String message;

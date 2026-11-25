@@ -13,12 +13,17 @@ import org.springframework.data.repository.query.Param;
 
 public interface TicketReservationRepository extends JpaRepository<TicketReservation, Long> {
 
+    boolean existsByPerformanceId(Long performanceId);
+
     Optional<TicketReservation> findByIdAndUserId(Long id, Long userId);
 
     Optional<TicketReservation> findByOrderId(Long orderId);
 
     List<TicketReservation> findAllByUserIdAndStatusInOrderByCreatedAtDescIdDesc(
             Long userId, Collection<TicketReservationStatus> statuses);
+
+    Optional<TicketReservation> findFirstByUserIdAndPerformanceIdAndStatusInOrderByCreatedAtDescIdDesc(
+            Long userId, Long performanceId, Collection<TicketReservationStatus> statuses);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<TicketReservation> findByUserIdAndRequestKey(Long userId, String requestKey);
