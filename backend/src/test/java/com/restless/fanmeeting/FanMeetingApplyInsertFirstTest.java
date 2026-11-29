@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
@@ -127,7 +128,7 @@ class FanMeetingApplyInsertFirstTest extends FanMeetingApiSupport {
     @CsvSource({"-1, ALREADY_APPLIED", "0, APPLICATION_WINDOW_CLOSED", "1, APPLICATION_WINDOW_CLOSED"})
     @DisplayName("충돌 처리 중 마감되면 다시 읽은 시각으로 판정한다")
     void 충돌_처리_중_마감_경계(long secondsFromClose, String expectedCode) throws Exception {
-        Instant closesAt = Instant.now().plus(Duration.ofMinutes(10));
+        Instant closesAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).plus(Duration.ofMinutes(10));
         Long eventId = createEvent(true);
         setWindow(eventId, "OPEN", closesAt.minus(Duration.ofMinutes(20)), closesAt);
         String fan = token("USER");
@@ -147,7 +148,7 @@ class FanMeetingApplyInsertFirstTest extends FanMeetingApiSupport {
     @CsvSource({"-1, 201", "0, 409", "1, 409"})
     @DisplayName("신규 응모의 마감 경계: 마감 1초 전은 성공, 정각부터 APPLICATION_WINDOW_CLOSED")
     void 신규_응모_마감_경계(long secondsFromClose, int expectedStatus) throws Exception {
-        Instant closesAt = Instant.now().plus(Duration.ofMinutes(10));
+        Instant closesAt = Instant.now().truncatedTo(ChronoUnit.SECONDS).plus(Duration.ofMinutes(10));
         Long eventId = createEvent(true);
         setWindow(eventId, "OPEN", closesAt.minus(Duration.ofMinutes(20)), closesAt);
         String fan = token("USER");
