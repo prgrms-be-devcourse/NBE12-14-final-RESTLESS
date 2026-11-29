@@ -86,7 +86,7 @@ IP는 `request.getRemoteAddr()` 기준이며 `X-Forwarded-For`를 사용하지 �
 
 ### 도메인별 동시 처리 상한
 
-[ADR-0010](../../decisions/0010-domain-concurrency-limit.md). 기본은 꺼짐이며 `restless.concurrency.enabled=true`로 켠다.
+[ADR-0011](../../decisions/0011-domain-concurrency-limit.md). 기본은 꺼짐이며 `restless.concurrency.enabled=true`로 켠다.
 
 | 상황 | 상태 | code | details |
 |---|---|---|---|

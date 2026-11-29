@@ -24,7 +24,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * ADR-0010. 한 도메인이 서버의 요청 스레드와 DB 커넥션을 독점하지 못하게 도메인마다 동시 처리 수를 막는다.
+ * ADR-0011. 한 도메인이 서버의 요청 스레드와 DB 커넥션을 독점하지 못하게 도메인마다 동시 처리 수를 막는다.
  * 자리가 없으면 maxWait까지 기다리고, 기다리는 요청이 maxWaiting을 넘거나 시간이 지나면 503으로 거절한다.
  * 거절은 컨트롤러와 트랜잭션에 닿기 전이라 도메인 상태를 바꾸지 않는다.
  * 비동기 디스패치는 거르지 않는다. SSE 연결은 시작 요청이 끝나는 순간 자리를 돌려준다.

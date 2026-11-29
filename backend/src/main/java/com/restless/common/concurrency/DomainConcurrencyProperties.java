@@ -5,7 +5,7 @@ import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * ADR-0010 도메인별 동시 처리 상한. 서버 한 대 기준 값이다.
+ * ADR-0011 도메인별 동시 처리 상한. 서버 한 대 기준 값이다.
  * 꺼져 있으면 아무 요청도 막지 않는다.
  */
 @ConfigurationProperties("restless.concurrency")
