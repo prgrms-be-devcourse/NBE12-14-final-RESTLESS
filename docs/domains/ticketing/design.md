@@ -320,7 +320,7 @@ flowchart LR
   | 만료 처리  | 5초 스케줄러 및 요청 시 만료 검증      | P0   |
   | 동시성 검증 | 비관적 락, Testcontainers 테스트 | P0   |
   | 성능 비교  | 비관적 락 vs 조건부 UPDATE       | P1   |
-  | 대기열    | Redis FIFO, 입장 인원 제한      | P1   |
+  | 대기열    | Redis FIFO, 입장 속도 제한      | P1   |
   | 실시간 개선 | SSE 기반 좌석 상태 갱신           | P1   |
   
 
