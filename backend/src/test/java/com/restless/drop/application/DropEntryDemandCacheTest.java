@@ -86,6 +86,18 @@ class DropEntryDemandCacheTest {
     }
 
     @Test
+    @DisplayName("수요가 재고 x 배수와 같으면 메모리 판단도 받고, 하나 더 넘으면 거절한다")
+    void memoryMarkClosesOnlyAboveTheLimit() {
+        demand(5, 4, 2); // 6 = 5 x 1.2
+        assertThat(cache.admits(DROP, SKU, 5)).isTrue();
+        assertThat(cache.rejectsVariant(DROP, SKU)).isFalse();
+        assertThat(cache.rejects(DROP)).isFalse();
+        cache.entered(DROP, SKU); // 7 > 6
+        assertThat(cache.rejectsVariant(DROP, SKU)).isTrue();
+        assertThat(cache.rejectsVariant(DROP, OTHER)).isFalse();
+    }
+
+    @Test
     @DisplayName("대기 + 허가가 재고 x 1.2를 넘는 순간부터 거절하고, 유효 시간 안에는 DB를 다시 읽지 않고 이 서버의 진입을 더한다")
     void rejectsOnceDemandExceedsStockTimesRatio() {
         demand(10, 8, 3); // 11 of limit 12

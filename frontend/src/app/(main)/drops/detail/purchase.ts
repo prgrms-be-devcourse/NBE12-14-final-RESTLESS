@@ -208,7 +208,7 @@ export async function recheckAfterSoldOut<T extends { status: string; variantId?
   return live && sameSku ? { kind: "resume", view } : { kind: "soldOut" };
 }
 
-export type ReserveFailure ="unknown" | "soldOut" | "admissionExpired" | "notOnSale" | "activeExists" | "invalid" | "rejected";
+export type ReserveFailure = "unknown" | "soldOut" | "admissionExpired" | "notOnSale" | "activeExists" | "invalid" | "rejected";
 
 /**
  * 재고 점유 요청 실패의 종류. unknown은 결과를 모르는 것이라 같은 키와 body로만 다시 확인한다.
