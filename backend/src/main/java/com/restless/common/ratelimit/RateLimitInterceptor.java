@@ -28,7 +28,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         RequestRateLimiter.RuleName rule = selectRule(request.getMethod(), pattern.toString());
         if (rule == null) return true;
         String subject = switch (rule) {
-            case QUEUE_ENTRY, QUEUE_STATUS -> memberId();
+            case QUEUE_ENTRY, QUEUE_STATUS, TICKET_QUEUE_ENTRY -> memberId();
             // 프록시나 ALB 뒤에서는 모두 프록시 IP로 보여 전원이 함께 막힐 수 있다.
             // 그때 신뢰할 프록시에 대한 전달 헤더 설정이 필요하다. 임의 X-Forwarded-For는 쓰지 않는다.
             default -> request.getRemoteAddr();
@@ -48,6 +48,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
                 case "/api/auth/signup" -> RequestRateLimiter.RuleName.SIGNUP;
                 case "/api/auth/refresh" -> RequestRateLimiter.RuleName.REFRESH;
                 case "/api/drops/{dropId}/queue/entries" -> RequestRateLimiter.RuleName.QUEUE_ENTRY;
+                case "/api/performances/{performanceId}/queue" -> RequestRateLimiter.RuleName.TICKET_QUEUE_ENTRY;
                 default -> null;
             };
         }
