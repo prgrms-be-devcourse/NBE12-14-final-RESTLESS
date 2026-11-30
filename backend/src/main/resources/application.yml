@@ -41,6 +41,11 @@ restless:
         max-concurrent: 8
         max-waiting: 32
         max-wait: 500ms
+      # 드롭 재고 점유만 따로 센다 (#652). 진입, 조회 홍수 뒤에서 기다리지 않게 한다. 값은 drop과 같게 시작한다.
+      drop-reservation:
+        max-concurrent: 8
+        max-waiting: 32
+        max-wait: 500ms
   ratelimit:
     enabled: true
     maximum-size: 10000

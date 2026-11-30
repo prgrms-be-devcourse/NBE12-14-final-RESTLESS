@@ -7,6 +7,7 @@ import com.restless.common.error.ErrorResponse;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -30,6 +32,8 @@ import tools.jackson.databind.json.JsonMapper;
  * 비동기 디스패치는 거르지 않는다. SSE 연결은 시작 요청이 끝나는 순간 자리를 돌려준다.
  */
 public class DomainConcurrencyFilter extends OncePerRequestFilter {
+
+    private static final Pattern DROP_RESERVATION = Pattern.compile("^/api/drops/[^/]+/reservations(/.*)?$");
 
     private final Map<Domain, Bulkhead> bulkheads = new EnumMap<>(Domain.class);
     private final JsonMapper jsonMapper;
@@ -74,7 +78,9 @@ public class DomainConcurrencyFilter extends OncePerRequestFilter {
                 || uri.startsWith("/api/tickets")) {
             return Domain.TICKETING;
         }
-        if (uri.startsWith("/api/drops")) return Domain.DROP;
+        if (uri.startsWith("/api/drops")) {
+            return DROP_RESERVATION.matcher(uri).matches() ? Domain.DROP_RESERVATION : Domain.DROP;
+        }
         return null;
     }
 
@@ -92,12 +98,18 @@ public class DomainConcurrencyFilter extends OncePerRequestFilter {
         private final Limit limit;
         private final AtomicInteger waiting = new AtomicInteger();
         private final Counter rejected;
+        private final Timer waitAcquired;
+        private final Timer waitRejected;
 
         Bulkhead(Domain domain, Limit limit, MeterRegistry registry) {
             this.limit = limit;
             this.permits = new Semaphore(limit.maxConcurrent());
             String tag = domain.name().toLowerCase();
             this.rejected = Counter.builder("restless.concurrency.rejected").tag("domain", tag).register(registry);
+            // 자리를 얻거나 거절되기까지 기다린 시간. 이 필터는 http.server.requests 관측보다 앞에서 돌아
+            // 여기서 기다린 시간은 요청 지연 지표에 들어가지 않는다 (#652).
+            this.waitAcquired = waitTimer(registry, tag, "acquired");
+            this.waitRejected = waitTimer(registry, tag, "rejected");
             Gauge.builder("restless.concurrency.active", permits,
                             p -> limit.maxConcurrent() - p.availablePermits())
                     .tag("domain", tag).register(registry);
@@ -105,7 +117,19 @@ public class DomainConcurrencyFilter extends OncePerRequestFilter {
                     .tag("domain", tag).register(registry);
         }
 
+        private static Timer waitTimer(MeterRegistry registry, String tag, String outcome) {
+            return Timer.builder("restless.concurrency.wait").tag("domain", tag).tag("outcome", outcome)
+                    .publishPercentileHistogram().register(registry);
+        }
+
         boolean acquire() {
+            long started = System.nanoTime();
+            boolean acquired = tryAcquire();
+            (acquired ? waitAcquired : waitRejected).record(System.nanoTime() - started, TimeUnit.NANOSECONDS);
+            return acquired;
+        }
+
+        private boolean tryAcquire() {
             if (permits.tryAcquire()) return true;
             if (waiting.incrementAndGet() > limit.maxWaiting()) {
                 waiting.decrementAndGet();

@@ -17,7 +17,11 @@ public record DomainConcurrencyProperties(boolean enabled, Map<Domain, Limit> li
         }
     }
 
-    public enum Domain { DROP, FANMEETING, TICKETING, AUCTION }
+    /**
+     * DROP_RESERVATION은 드롭 재고 점유 경로만이다. 입장 허가를 받은 사람만 보내 양이 적은데,
+     * 대기열 진입, 조회와 같은 자리를 쓰면 그 뒤에서 기다린다 (#652). 나머지 드롭 경로는 DROP이다.
+     */
+    public enum Domain { DROP, DROP_RESERVATION, FANMEETING, TICKETING, AUCTION }
 
     /**
      * @param maxConcurrent 동시에 처리하는 요청 수

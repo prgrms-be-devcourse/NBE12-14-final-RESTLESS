@@ -55,7 +55,12 @@ class DomainConcurrencyFilterTest {
         assertThat(DomainConcurrencyFilter.classify("/api/performances/1/seats")).isEqualTo(Domain.TICKETING);
         assertThat(DomainConcurrencyFilter.classify("/api/ticket-reservations")).isEqualTo(Domain.TICKETING);
         assertThat(DomainConcurrencyFilter.classify("/api/tickets/9")).isEqualTo(Domain.TICKETING);
-        assertThat(DomainConcurrencyFilter.classify("/api/drops/5/reservations")).isEqualTo(Domain.DROP);
+        assertThat(DomainConcurrencyFilter.classify("/api/drops/5/reservations")).isEqualTo(Domain.DROP_RESERVATION);
+        assertThat(DomainConcurrencyFilter.classify("/api/drops/5/reservations/11")).isEqualTo(Domain.DROP_RESERVATION);
+        assertThat(DomainConcurrencyFilter.classify("/api/drops/5/queue/entries")).isEqualTo(Domain.DROP);
+        assertThat(DomainConcurrencyFilter.classify("/api/drops/5/queue/me")).isEqualTo(Domain.DROP);
+        assertThat(DomainConcurrencyFilter.classify("/api/drops/5")).isEqualTo(Domain.DROP);
+        assertThat(DomainConcurrencyFilter.classify("/api/drops/5/reservationsx")).isEqualTo(Domain.DROP);
         assertThat(DomainConcurrencyFilter.classify("/api/payments/1/confirm")).isNull();
         assertThat(DomainConcurrencyFilter.classify("/api/auth/login")).isNull();
         assertThat(DomainConcurrencyFilter.classify("/api/admin/drops")).isNull();
@@ -135,6 +140,44 @@ class DomainConcurrencyFilterTest {
     }
 
     @Test
+    void dropReservationDoesNotWaitBehindFullDropQueueSlots() throws Exception {
+        DomainConcurrencyFilter filter = filter(Map.of(
+                Domain.DROP, new Limit(1, 0, Duration.ZERO),
+                Domain.DROP_RESERVATION, new Limit(1, 0, Duration.ZERO)));
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        Future<?> holder = executor.submit(() -> {
+            filter.doFilter(get("/api/drops/1/queue/entries"), new MockHttpServletResponse(), (req, res) -> {
+                entered.countDown();
+                try {
+                    finish.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            return null;
+        });
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+
+        AtomicInteger calls = new AtomicInteger();
+        MockHttpServletResponse queueRejected = new MockHttpServletResponse();
+        filter.doFilter(get("/api/drops/1/queue/me"), queueRejected, (req, res) -> calls.incrementAndGet());
+        assertThat(queueRejected.getStatus()).isEqualTo(503);
+
+        MockHttpServletResponse reservation = new MockHttpServletResponse();
+        filter.doFilter(get("/api/drops/1/reservations"), reservation, (req, res) -> calls.incrementAndGet());
+        assertThat(reservation.getStatus()).isEqualTo(200);
+        assertThat(calls).hasValue(1);
+        assertThat(registry.get("restless.concurrency.wait").tag("domain", "drop_reservation").tag("outcome", "acquired")
+                .timer().count()).isEqualTo(1);
+        assertThat(registry.get("restless.concurrency.wait").tag("domain", "drop").tag("outcome", "rejected")
+                .timer().count()).isEqualTo(1);
+
+        finish.countDown();
+        holder.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
     void permitIsReturnedWhenHandlerThrows() throws Exception {
         DomainConcurrencyFilter filter = filter(Map.of(Domain.TICKETING, new Limit(1, 0, Duration.ZERO)));
         assertThatThrownBy(() -> filter.doFilter(get("/api/tickets/1"), new MockHttpServletResponse(),
@@ -155,6 +198,18 @@ class DomainConcurrencyFilterTest {
         DomainConcurrencyProperties bound = new Binder(source)
                 .bind("restless.concurrency", DomainConcurrencyProperties.class).get();
         assertThat(bound.limits().get(Domain.AUCTION)).isEqualTo(new Limit(4, 16, Duration.ofMillis(200)));
+    }
+
+    @Test
+    void bindsKebabCaseDropReservationKey() {
+        var source = new MapConfigurationPropertySource(Map.of(
+                "restless.concurrency.enabled", "true",
+                "restless.concurrency.limits.drop-reservation.max-concurrent", "8",
+                "restless.concurrency.limits.drop-reservation.max-waiting", "32",
+                "restless.concurrency.limits.drop-reservation.max-wait", "500ms"));
+        DomainConcurrencyProperties bound = new Binder(source)
+                .bind("restless.concurrency", DomainConcurrencyProperties.class).get();
+        assertThat(bound.limits().get(Domain.DROP_RESERVATION)).isEqualTo(new Limit(8, 32, Duration.ofMillis(500)));
     }
 
     @Test
