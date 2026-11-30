@@ -9,11 +9,9 @@ import org.springframework.stereotype.Component;
 public class NotificationMetrics {
     private static final List<String> TYPES = List.of("AUCTION_OUTBID", "AUCTION_WON", "AUCTION_SOLD",
             "AUCTION_UNSOLD", "CREDIT_REFUNDED", "CREDIT_REFUND_REJECTED");
-    private final NotificationExecutor executor;
     private final MeterRegistry registry;
 
     public NotificationMetrics(@Qualifier("notificationExecutor") NotificationExecutor executor, MeterRegistry registry) {
-        this.executor = executor;
         TYPES.forEach(type -> registry.counter("notification.saved", "type", type));
         List.of("rejected", "save", "cleanup").forEach(stage -> registry.counter("notification.failure", "stage", stage));
         registry.gauge("notification.queue.length", executor, NotificationExecutor::queueSize);

@@ -1,6 +1,6 @@
 -- 읽기 전용 누락 점검. 호출자가 배포 활성화 시각을 @notification_enabled_at에 UTC로 지정한다.
 -- 기능 활성화 전 및 90일 보관 기간 밖 결과는 비교하지 않는다.
-SELECT 'AUCTION_WON' AS notification_type, CAST(a.auction_id AS CHAR) AS event_id, r.winning_bid_id AS user_id
+SELECT 'AUCTION_WON' AS notification_type, CAST(a.auction_id AS CHAR) AS event_id, b.bidder_user_id AS user_id
 FROM auction_results r
 JOIN auctions a ON a.auction_id = r.auction_id
 JOIN auction_bids b ON b.auction_bid_id = r.winning_bid_id

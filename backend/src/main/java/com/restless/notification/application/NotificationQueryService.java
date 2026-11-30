@@ -12,6 +12,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -36,20 +37,20 @@ public class NotificationQueryService {
         return new UnreadCount(notifications.countByUserIdAndReadAtIsNull(userId));
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void read(Long userId, Long notificationId) {
         userLock.acquire(userId);
         Instant now = clock.instant();
         int changed = jdbc.update("""
                 UPDATE notifications SET read_at = ?, collapse_key = NULL, updated_at = ?
                  WHERE notification_id = ? AND user_id = ? AND read_at IS NULL
-                """, nowUtc(now), nowUtc(now), notificationId, userId);
+                """, NotificationWriter.utc(now), NotificationWriter.utc(now), notificationId, userId);
         if (changed == 0 && notifications.findByIdAndUserId(notificationId, userId).isEmpty()) {
             throw new BusinessException(ErrorCode.NOTIFICATION_NOT_FOUND);
         }
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void readAll(Long userId) {
         Long maxId = notifications.findMaximumId(userId);
         if (maxId == null) return;
@@ -58,10 +59,8 @@ public class NotificationQueryService {
         jdbc.update("""
                 UPDATE notifications SET read_at = ?, collapse_key = NULL, updated_at = ?
                  WHERE user_id = ? AND notification_id <= ? AND read_at IS NULL
-                """, nowUtc(now), nowUtc(now), userId, maxId);
+                """, NotificationWriter.utc(now), NotificationWriter.utc(now), userId, maxId);
     }
-
-    private static java.sql.Timestamp nowUtc(Instant now) { return java.sql.Timestamp.from(now); }
 
     public record NotificationPage(List<NotificationItem> items, int page, int size, long totalElements, int totalPages) {}
     public record UnreadCount(long unreadCount) {}

@@ -25,7 +25,7 @@ public class NotificationCleanupScheduler {
         this.executor = executor;
     }
 
-    @Scheduled(cron = "${restless.notification.cleanup-cron:0 0 3 * * *}", zone = "UTC")
+    @Scheduled(cron = "${restless.notification.cleanup-cron:0 0 3 * * *}", zone = "Asia/Seoul")
     public void scheduleCleanup() {
         try {
             executor.execute(this::runCleanup);

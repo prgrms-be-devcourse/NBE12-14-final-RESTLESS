@@ -60,6 +60,9 @@ class AuctionNotificationEventTest extends NotificationTestSupport {
                 .isEqualTo("AUCTION_WON");
         assertThat(jdbc.queryForObject("SELECT event_key FROM notifications WHERE user_id=?", String.class, seller))
                 .isEqualTo("SOLD:" + auction);
+        assertThat(missing(auction)).isEmpty();
+        jdbc.update("DELETE FROM notifications WHERE user_id IN (?, ?)", winner, seller);
+        assertThat(missing(auction)).containsExactlyInAnyOrder("AUCTION_WON:" + winner, "AUCTION_SOLD:" + seller);
 
         Long unsoldSeller = user();
         Long unsold = fixtures.openAuction(unsoldSeller);
@@ -119,6 +122,28 @@ class AuctionNotificationEventTest extends NotificationTestSupport {
             pool.shutdownNow();
         }
         await(() -> notificationCount(current) + notificationCount(bidderA) + notificationCount(bidderB) >= 1);
+    }
+
+    /** 누락 확인 쿼리가 찾은 이 경매의 알림 (종류:받을 회원). */
+    private List<String> missing(Long auction) throws Exception {
+        String sql;
+        try (var in = getClass().getResourceAsStream("/harness/notification-missing-events.sql")) {
+            sql = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        return jdbc.execute((java.sql.Connection connection) -> {
+            List<String> found = new java.util.ArrayList<>();
+            try (var statement = connection.createStatement()) {
+                statement.execute("SET @notification_enabled_at = UTC_TIMESTAMP(6) - INTERVAL 1 HOUR");
+                try (var rs = statement.executeQuery(sql)) {
+                    while (rs.next()) {
+                        if (rs.getString(1).startsWith("AUCTION_") && rs.getLong(2) == auction) {
+                            found.add(rs.getString(1) + ":" + rs.getLong(3));
+                        }
+                    }
+                }
+            }
+            return found;
+        });
     }
 
     private MvcResult bid(Long user, Long auction, long amount, String key) throws Exception {

@@ -10,6 +10,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
+/** 환불 완료·거절을 알림으로 저장한다 (docs/domains/notification). */
 @Component
 @RequiredArgsConstructor
 public class CreditRefundNotificationListener {
@@ -18,7 +19,7 @@ public class CreditRefundNotificationListener {
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onRefundResult(CreditRefundResultEvent event) {
-        dispatcher.submit(() -> {
+        dispatcher.submit("REFUND_RESULT:" + event.chargeId() + ":" + event.attempt(), () -> {
             boolean completed = event.completed();
             String key = completed ? "REFUNDED:" + event.chargeId()
                     : "REFUND_REJECTED:" + event.chargeId() + ":" + event.attempt();

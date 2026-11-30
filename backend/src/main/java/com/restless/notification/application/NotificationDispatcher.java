@@ -18,18 +18,19 @@ public class NotificationDispatcher {
         this.metrics = metrics;
     }
 
-    public void submit(Runnable work) {
+    /** key는 실패 로그에서 어떤 알림인지 찾는 데 쓴다. */
+    public void submit(String key, Runnable work) {
         try {
             executor.execute(() -> {
                 try {
                     work.run();
                 } catch (Exception e) {
-                    log.error("알림 후처리 저장 실패", e);
+                    log.error("알림 저장 실패 key={}", key, e);
                     metrics.failure("save");
                 }
             });
         } catch (RejectedExecutionException e) {
-            log.error("알림 저장 대기열이 가득 차 작업을 버립니다", e);
+            log.error("알림 저장 대기열이 가득 차 버립니다 key={}", key);
             metrics.failure("rejected");
         }
     }

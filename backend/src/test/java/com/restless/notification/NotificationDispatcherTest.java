@@ -24,14 +24,14 @@ class NotificationDispatcherTest {
         AtomicReference<String> firstThread = new AtomicReference<>();
         AtomicReference<String> rejectedThread = new AtomicReference<>();
         try {
-            dispatcher.submit(() -> {
+            dispatcher.submit("test", () -> {
                 firstThread.set(Thread.currentThread().getName());
                 started.countDown();
                 try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             });
             assertThat(started.await(2, TimeUnit.SECONDS)).isTrue();
-            dispatcher.submit(queuedFinished::countDown);
-            dispatcher.submit(() -> rejectedThread.set(Thread.currentThread().getName()));
+            dispatcher.submit("test", queuedFinished::countDown);
+            dispatcher.submit("test", () -> rejectedThread.set(Thread.currentThread().getName()));
             assertThat(rejectedThread.get()).isNull();
             assertThat(registry.get("notification.failure").tag("stage", "rejected").counter().count()).isEqualTo(1);
             assertThat(registry.get("notification.queue.length").gauge().value()).isEqualTo(1);
