@@ -66,7 +66,7 @@ export default function HistoryView() {
     <section className="fq-card is-pad" style={{ maxWidth: 760, margin: "0 auto" }}>
       <span className="fq-eyebrow">충전과 환불</span><h2>구매 내역</h2>
       <p className="fq-muted">사용 가능 크레딧 {wallet.data ? won(wallet.data.availableAmount) : "불러오는 중…"}</p>
-      {history.loading ? <div className="fq-skel" style={{ height: 180 }} /> : null}
+      {history.loading && !history.data ? <div className="fq-skel" style={{ height: 180 }} /> : null}
       {history.error ? <div role="alert" className="fq-err">내역을 불러오지 못했어요. <button className="fq-link" onClick={() => void history.reload()}>다시 시도</button></div> : null}
       {!history.loading && !history.error && history.data?.items.length === 0 ? <p className="fq-muted">충전 내역이 없어요.</p> : null}
       <ul className="fq-list">
