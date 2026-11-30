@@ -29,11 +29,6 @@ public class TicketReservationHistory implements ReservationHistory {
     }
 
     @Override
-    public boolean hasOrganizerRefundedReservation(Long performanceId) {
-        return reservations.countOrganizerRefunded(performanceId) > 0;
-    }
-
-    @Override
     public void deleteUnreservedSeats(Long performanceId) {
         var found = seats.findAllByPerformanceId(performanceId);
         if (found.stream().anyMatch(s -> s.getStatus() != TicketSeatStatus.AVAILABLE || s.getCurrentHoldId() != null))

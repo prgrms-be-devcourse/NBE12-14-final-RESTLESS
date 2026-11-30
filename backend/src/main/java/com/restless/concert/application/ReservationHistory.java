@@ -4,6 +4,5 @@ package com.restless.concert.application;
 public interface ReservationHistory {
     boolean hasSeatHold(Long performanceId);
     boolean hasBlockingReservation(Long performanceId);
-    boolean hasOrganizerRefundedReservation(Long performanceId);
     void deleteUnreservedSeats(Long performanceId);
 }

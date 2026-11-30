@@ -39,6 +39,10 @@ public interface PerformanceRepository extends JpaRepository<Performance, Long> 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Performance p where p.concertId = :concertId and p.deletedAt is null order by p.id")
     List<Performance> findAllLockedByConcertId(@Param("concertId") Long concertId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from Performance p where p.concertId = :concertId order by p.id")
+    List<Performance> findAllLockedIncludingDeletedByConcertId(@Param("concertId") Long concertId);
     @Query("""
             select new com.restless.concert.application.dto.TicketSeatDescription(
                 p.id, p.layoutId, c.id, c.title, p.startsAt, p.venueId, l.id.venueSeatId,

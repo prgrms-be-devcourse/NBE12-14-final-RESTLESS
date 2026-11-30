@@ -77,15 +77,18 @@ public class OrganizerConcertService {
                 .filter(c -> role == MemberRole.ADMIN || c.getSellerId().equals(actorId))
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         if (concert.isPublished()) throw new BusinessException(ErrorCode.CONCERT_DELETE_CONFLICT);
-        var items = performances.findAllLockedByConcertId(concertId);
+        var items = performances.findAllLockedIncludingDeletedByConcertId(concertId);
         for (var performance : items) {
-            if (history.hasBlockingReservation(performance.getId()))
+            if (history.hasBlockingReservation(performance.getId())
+                    || (concert.isEverPublished() && !concert.isCancelled() && history.hasSeatHold(performance.getId())))
                 throw new BusinessException(ErrorCode.CONCERT_DELETE_CONFLICT);
         }
         var now = jdbc.queryForObject("SELECT UTC_TIMESTAMP(6)", LocalDateTime.class).toInstant(ZoneOffset.UTC);
         for (var performance : items) {
-            if (!history.hasSeatHold(performance.getId())) history.deleteUnreservedSeats(performance.getId());
-            performance.markDeleted(now);
+            if (performance.getDeletedAt() == null) {
+                if (!history.hasSeatHold(performance.getId())) history.deleteUnreservedSeats(performance.getId());
+                performance.markDeleted(now);
+            }
         }
         sectionPrices.deleteAll(sectionPrices.findAllByConcertIdOrderBySectionLabelAsc(concertId));
         concert.markDeleted(now);

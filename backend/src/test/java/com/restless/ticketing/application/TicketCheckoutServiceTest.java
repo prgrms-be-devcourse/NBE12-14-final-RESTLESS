@@ -95,6 +95,7 @@ class TicketCheckoutServiceTest {
     @MockitoSpyBean TicketOrganizerCancellation organizerCancellation;
     @Autowired TicketOrganizerRefundJob organizerRefundJob;
     @Autowired com.restless.concert.application.OrganizerPerformanceService organizerPerformances;
+    @Autowired com.restless.concert.application.OrganizerConcertService organizerConcerts;
     @MockitoSpyBean TicketPaymentService paymentService;
     @Autowired TicketPaymentResultHandler handler;
     @Autowired TicketOrderPayableResolver orderPayables;
@@ -186,6 +187,18 @@ class TicketCheckoutServiceTest {
             jdbc.update("DELETE FROM payments WHERE user_id IN (?, ?)", fixture.firstUserId(), fixture.secondUserId());
             jdbc.update("DELETE FROM users WHERE id IN (?, ?)", fixture.firstUserId(), fixture.secondUserId());
         });
+    }
+
+    @Test
+    @DisplayName("반환된 선점만 있는 회차도 취소 후 삭제하고 이력을 보존한다")
+    void releasedHoldCanBeDeletedAfterPerformanceCancellation() {
+        var reservation = reserve();
+        service.cancel(fixture.firstUserId(), reservation.reservationId());
+        jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+        organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+        organizerPerformances.delete(fixture.firstUserId(), fixture.performanceId());
+        assertThat(jdbc.queryForObject("SELECT deleted_at IS NOT NULL FROM performances WHERE id=?", Boolean.class, fixture.performanceId())).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM seat_holds WHERE reservation_id=?", Integer.class, reservation.reservationId())).isEqualTo(2);
     }
 
     @Test
@@ -1375,6 +1388,28 @@ class TicketCheckoutServiceTest {
     @Nested
     @DisplayName("손님 환불 공통 결제 연동")
     class CustomerRefundResult {
+        @Test
+        @DisplayName("고객 환불한 예약 이력이 삭제 회차에 있어도 공연 전체 취소 전에는 삭제할 수 없다")
+        void concertWithDeletedPerformanceHistoryRequiresConcertCancellation() {
+            var reservation = reserve();
+            checkout(reservation);
+            var payment = commonPayments.prepare(new PreparePaymentCommand(fixture.firstUserId(), PayableType.TICKET, reservation.reservationId(), "customer-before-concert-delete"));
+            fakePg.willApprove(payment.pgOrderId());
+            commonPayments.confirm(new ConfirmPaymentCommand(fixture.firstUserId(), "customer-before-delete-confirm", payment.pgOrderId(), payment.amount()));
+            commonRefunds.refund(new RefundPaymentCommand(fixture.firstUserId(), payment.paymentId(), "customer-before-delete-refund", "cancel"));
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            Long concertId = jdbc.queryForObject("SELECT concert_id FROM performances WHERE id=?", Long.class, fixture.performanceId());
+            organizerConcerts.unpublish(fixture.firstUserId(), concertId);
+            organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+            organizerPerformances.delete(fixture.firstUserId(), fixture.performanceId());
+            assertThatThrownBy(() -> organizerConcerts.delete(fixture.firstUserId(), concertId))
+                    .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONCERT_DELETE_CONFLICT));
+            organizerConcerts.cancel(fixture.firstUserId(), concertId);
+            organizerConcerts.delete(fixture.firstUserId(), concertId);
+            assertThat(jdbc.queryForObject("SELECT deleted_at IS NOT NULL FROM concerts WHERE id=?", Boolean.class, concertId)).isTrue();
+            assertThat(tickets.findAllByReservationIdOrderByPerformanceSeatIdAsc(reservation.reservationId())).hasSize(2);
+        }
+
         @Test
         @DisplayName("주최 측 취소 환불 결과가 불명이면 좌석을 보호하고 회차 삭제를 막는다")
         void organizerRefundUnknownKeepsSeatsAndBlocksDeletion() {

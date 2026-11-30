@@ -24,9 +24,6 @@ public interface TicketReservationRepository extends JpaRepository<TicketReserva
     @Query(value = "SELECT COUNT(*) FROM ticket_reservations WHERE performance_id = :performanceId AND status NOT IN ('RELEASED', 'CANCELLED', 'EXPIRED')", nativeQuery = true)
     long countBlockingForDeletion(@Param("performanceId") Long performanceId);
 
-    @Query(value = "SELECT COUNT(*) FROM ticket_reservations WHERE performance_id = :performanceId AND status = 'CANCELLED' AND organizer_cancelled_at IS NOT NULL", nativeQuery = true)
-    long countOrganizerRefunded(@Param("performanceId") Long performanceId);
-
     Optional<TicketReservation> findByIdAndUserId(Long id, Long userId);
 
     Optional<TicketReservation> findByOrderId(Long orderId);

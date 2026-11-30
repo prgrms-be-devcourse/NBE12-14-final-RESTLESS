@@ -101,8 +101,7 @@ public class OrganizerPerformanceService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         Performance performance = performances.findLockedById(performanceId).orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         boolean hasHistory = history.hasSeatHold(performanceId);
-        if (hasHistory && (!performance.isCancelled() || history.hasBlockingReservation(performanceId)
-                || !history.hasOrganizerRefundedReservation(performanceId)))
+        if (hasHistory && (!performance.isCancelled() || history.hasBlockingReservation(performanceId)))
             throw new BusinessException(ErrorCode.CONCERT_DELETE_CONFLICT);
         if (!hasHistory) history.deleteUnreservedSeats(performanceId);
         Instant now = jdbc.queryForObject("SELECT UTC_TIMESTAMP(6)", LocalDateTime.class).toInstant(ZoneOffset.UTC);
