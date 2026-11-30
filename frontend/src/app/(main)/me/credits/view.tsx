@@ -259,9 +259,9 @@ export default function CreditsView() {
               <div className="fq-field">
                 <label htmlFor="withdraw-amount">출금 금액</label>
                 <input id="withdraw-amount" className="fq-input" inputMode="numeric" value={withdrawAmount}
-                  aria-invalid={!!withdrawalError} aria-describedby="withdraw-amount-error"
+                  aria-invalid={!!withdrawAmount && !!withdrawalError} aria-describedby="withdraw-amount-error"
                   onChange={(event) => updateWithdrawalAmount(event.target.value)} />
-                {withdrawalError ? <p id="withdraw-amount-error" className="fq-err" role="alert">{withdrawalError}</p> : null}
+                {withdrawAmount && withdrawalError ? <p id="withdraw-amount-error" className="fq-err" role="alert">{withdrawalError}</p> : null}
               </div>
               <div className="fq-row" style={{ marginTop: 14 }}>
                 <button type="button" className="fq-btn is-sm is-ghost"
