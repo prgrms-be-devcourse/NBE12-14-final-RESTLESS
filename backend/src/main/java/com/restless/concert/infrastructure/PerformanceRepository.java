@@ -29,8 +29,12 @@ public interface PerformanceRepository extends JpaRepository<Performance, Long> 
     Optional<Performance> findLockedById(@Param("id") Long id);
 
     @Lock(LockModeType.PESSIMISTIC_READ)
-    @Query("select p from Performance p where p.id = :id and p.deletedAt is null")
+    @Query("select p from Performance p where p.id = :id and p.deletedAt is null and p.status <> 'CANCELLED'")
     Optional<Performance> findSharedById(@Param("id") Long id);
+
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("select p from Performance p where p.id = :id and p.deletedAt is null")
+    Optional<Performance> findSharedForExistingReservation(@Param("id") Long id);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Performance p where p.concertId = :concertId and p.deletedAt is null order by p.id")

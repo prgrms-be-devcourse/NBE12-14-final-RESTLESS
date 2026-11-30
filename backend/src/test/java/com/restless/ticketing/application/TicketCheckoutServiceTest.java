@@ -92,6 +92,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @AutoConfigureMockMvc
 class TicketCheckoutServiceTest {
     @Autowired TicketCheckoutService checkout;
+    @MockitoSpyBean TicketOrganizerCancellation organizerCancellation;
+    @Autowired TicketOrganizerRefundJob organizerRefundJob;
+    @Autowired com.restless.concert.application.OrganizerPerformanceService organizerPerformances;
     @MockitoSpyBean TicketPaymentService paymentService;
     @Autowired TicketPaymentResultHandler handler;
     @Autowired TicketOrderPayableResolver orderPayables;
@@ -183,6 +186,17 @@ class TicketCheckoutServiceTest {
             jdbc.update("DELETE FROM payments WHERE user_id IN (?, ?)", fixture.firstUserId(), fixture.secondUserId());
             jdbc.update("DELETE FROM users WHERE id IN (?, ?)", fixture.firstUserId(), fixture.secondUserId());
         });
+    }
+
+    @Test
+    @DisplayName("주최 측 취소된 결제 전 선점은 checkout할 수 없고 선점은 만료까지 유지된다")
+    void organizerCancelledHoldCannotStartCheckout() {
+        var reservation = reserve();
+        paymentTransaction(() -> { organizerCancellation.cancelReservations(fixture.performanceId(), databaseNow()); return null; });
+        assertThatThrownBy(() -> checkout(reservation)).isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.RESERVATION_CANNOT_CHECKOUT));
+        assertThat(reservationStatus(reservation.reservationId())).isEqualTo("HELD");
+        assertHeldSeats(reservation);
     }
 
     @Test
@@ -716,6 +730,72 @@ class TicketCheckoutServiceTest {
     @DisplayName("승인 성공과 티켓 발급")
     class ApprovalConfirmation {
         @Test
+        @DisplayName("주최 측 취소 중 실패하면 회차·예약·티켓 변경이 모두 롤백된다")
+        void organizerCancellationRollsBackOnFailure() {
+            var accepted = acceptStart();
+            assertThat(paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted))))
+                    .isEqualTo(ApprovalDecision.accept());
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            doAnswer(invocation -> { callOriginal(invocation); entityManager.flush(); throw new InjectedFailure(); })
+                    .when((TicketOrganizerCancellation) AopTestUtils.getUltimateTargetObject(organizerCancellation)).cancelReservations(any(), any());
+            assertThatThrownBy(() -> organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId())).isInstanceOf(InjectedFailure.class);
+            assertThat(jdbc.queryForObject("SELECT status FROM performances WHERE id=?", String.class, fixture.performanceId())).isEqualTo("SCHEDULED");
+            assertThat(jdbc.queryForObject("SELECT organizer_cancelled_at IS NULL FROM ticket_reservations WHERE id=?", Boolean.class, accepted.reservation().reservationId())).isTrue();
+            assertThat(issued(accepted)).hasSize(2).allSatisfy(t -> assertThat(t.getStatus()).isEqualTo("ISSUED"));
+        }
+
+        @Test
+        @DisplayName("회차 취소와 진행 중 승인 결과가 경합해도 승인과 취소 표시가 모두 보존된다")
+        void organizerCancellationRacesWithApproval() throws Exception {
+            var accepted = acceptStart();
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            var ready = new CountDownLatch(2);
+            var start = new CountDownLatch(1);
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                var cancel = pool.submit(() -> { ready.countDown(); await(start); organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId()); return true; });
+                var approval = pool.submit(() -> { ready.countDown(); await(start); return paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted))); });
+                assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+                assertThat(cancel.get(20, TimeUnit.SECONDS)).isTrue();
+                assertThat(approval.get(20, TimeUnit.SECONDS)).isEqualTo(ApprovalDecision.accept());
+                assertThat(reservationStatus(accepted.reservation().reservationId())).isEqualTo("CONFIRMED");
+                assertThat(instantColumn("organizer_cancelled_at", accepted.reservation().reservationId())).isNotNull();
+                assertThat(issued(accepted)).hasSize(2).allSatisfy(t -> assertThat(t.getStatus()).isEqualTo("CANCELLED"));
+            } finally {
+                start.countDown(); pool.shutdownNow();
+                assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+            }
+        }
+
+        @Test
+        @DisplayName("취소 전에 시작된 승인은 취소 후 확정되고 취소된 티켓을 발급한다")
+        void organizerCancellationBeforeLateApproval() {
+            var accepted = acceptStart();
+            paymentTransaction(() -> { organizerCancellation.cancelReservations(fixture.performanceId(), databaseNow()); return null; });
+            assertThat(paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted))))
+                    .isEqualTo(ApprovalDecision.accept());
+            assertThat(reservationStatus(accepted.reservation().reservationId())).isEqualTo("CONFIRMED");
+            assertThat(issued(accepted)).hasSize(2).allSatisfy(t -> assertThat(t.getStatus()).isEqualTo("CANCELLED"));
+        }
+
+        @Test
+        @DisplayName("주최 측 취소는 결제 확정 예약과 발급 티켓을 함께 표시한다")
+        void organizerCancellationMarksConfirmedTicket() {
+            var accepted = acceptStart();
+            assertThat(paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted))))
+                    .isEqualTo(ApprovalDecision.accept());
+            Instant cancelledAt = databaseNow();
+            paymentTransaction(() -> { organizerCancellation.cancelReservations(fixture.performanceId(), cancelledAt); return null; });
+            assertThat(instantColumn("organizer_cancelled_at", accepted.reservation().reservationId())).isEqualTo(cancelledAt);
+            assertThat(reservationStatus(accepted.reservation().reservationId())).isEqualTo("CONFIRMED");
+            assertThat(issued(accepted)).allSatisfy(ticket -> {
+                assertThat(ticket.getStatus()).isEqualTo("CANCELLED");
+                assertThat(ticket.getCancelledAt()).isEqualTo(cancelledAt);
+            });
+        }
+
+        @Test
         @DisplayName("비공개 전 시작한 승인 성공은 비공개 뒤에도 예약을 확정한다")
         void approvalCompletesAfterConcertUnpublished() {
             var accepted = acceptStart();
@@ -1143,6 +1223,20 @@ class TicketCheckoutServiceTest {
     @Nested
     @DisplayName("정상 환불 요청 내부 검증")
     class CustomerRefundRequest {
+        @Test
+        @DisplayName("주최 측 취소 티켓은 고객 환불 기한이 지나도 전액 환불을 준비하고 완료한다")
+        void organizerCancellationRefundCompletesAfterDeadline() {
+            var accepted = confirmed();
+            long id = accepted.reservation().reservationId();
+            paymentTransaction(() -> { organizerCancellation.cancelReservations(fixture.performanceId(), databaseNow()); return null; });
+            jdbc.update("UPDATE performances SET starts_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 30 MINUTE), booking_closes_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 20 MINUTE) WHERE id=?", fixture.performanceId());
+            var context = new RefundContext(accepted.attempt().paymentId(), PaymentRefundKind.CUSTOMER_REFUND);
+            assertThat(paymentTransaction(() -> paymentService.requestCustomerRefund(id, context))).isEqualTo(ApprovalDecision.accept());
+            paymentTransaction(() -> { paymentService.onRefunded(id, context); return null; });
+            assertThat(reservationStatus(id)).isEqualTo("CANCELLED");
+            assertThat(tickets.findAllByReservationIdOrderByPerformanceSeatIdAsc(id)).allSatisfy(t -> assertThat(t.getStatus()).isEqualTo("CANCELLED"));
+        }
+
         private AcceptedReservation confirmed() {
             var accepted = acceptStart();
             assertThat(paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted))))
@@ -1281,6 +1375,52 @@ class TicketCheckoutServiceTest {
     @Nested
     @DisplayName("손님 환불 공통 결제 연동")
     class CustomerRefundResult {
+        @Test
+        @DisplayName("주최 측 취소 환불 결과가 불명이면 좌석을 보호하고 회차 삭제를 막는다")
+        void organizerRefundUnknownKeepsSeatsAndBlocksDeletion() {
+            var reservation = reserve();
+            checkout(reservation);
+            var payment = commonPayments.prepare(new PreparePaymentCommand(fixture.firstUserId(), PayableType.TICKET,
+                    reservation.reservationId(), "organizer-unknown-prepare"));
+            fakePg.willApprove(payment.pgOrderId());
+            commonPayments.confirm(new ConfirmPaymentCommand(fixture.firstUserId(), "organizer-unknown-confirm", payment.pgOrderId(), payment.amount()));
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+            doAnswer(invocation -> new PgCancelResult.Unknown("response lost", null)).when(fakePg).cancel(any(PgCancelCommand.class));
+            organizerRefundJob.run(databaseNow().plusSeconds(1));
+            assertThat(reservationStatus(reservation.reservationId())).isEqualTo("REFUND_PENDING");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM performance_seats WHERE performance_id=? AND status='SOLD'", Integer.class, fixture.performanceId())).isEqualTo(2);
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            assertThatThrownBy(() -> organizerPerformances.delete(fixture.firstUserId(), fixture.performanceId()))
+                    .isInstanceOfSatisfying(BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONCERT_DELETE_CONFLICT));
+        }
+
+        @Test
+        @DisplayName("주최 측 취소 배치는 공통 결제에서 전액 환불하고 완료된 회차 삭제를 허용한다")
+        void organizerRefundJobCompletesAndAllowsDeletion() {
+            var reservation = reserve();
+            checkout(reservation);
+            var payment = commonPayments.prepare(new PreparePaymentCommand(fixture.firstUserId(), PayableType.TICKET,
+                    reservation.reservationId(), "organizer-refund-prepare"));
+            fakePg.willApprove(payment.pgOrderId());
+            commonPayments.confirm(new ConfirmPaymentCommand(fixture.firstUserId(), "organizer-confirm", payment.pgOrderId(), payment.amount()));
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+            doAnswer(invocation -> {
+                assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                return callOriginal(invocation);
+            }).when(fakePg).cancel(any(PgCancelCommand.class));
+            organizerRefundJob.run(databaseNow().plusSeconds(1));
+            organizerRefundJob.run(databaseNow().plusSeconds(1));
+            assertThat(reservationStatus(reservation.reservationId())).isEqualTo("CANCELLED");
+            assertThat(commonPayments.get(payment.paymentId(), fixture.firstUserId()).status()).isEqualTo(PaymentStatus.CANCELLED);
+            org.mockito.Mockito.verify(fakePg, org.mockito.Mockito.times(1)).cancel(any(PgCancelCommand.class));
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            organizerPerformances.delete(fixture.firstUserId(), fixture.performanceId());
+            assertThat(jdbc.queryForObject("SELECT deleted_at IS NOT NULL FROM performances WHERE id=?", Boolean.class, fixture.performanceId())).isTrue();
+            assertThat(tickets.findAllByReservationIdOrderByPerformanceSeatIdAsc(reservation.reservationId())).hasSize(2);
+        }
+
         @Test
         @DisplayName("환불 요청 후 두 번째 티켓에 사용 이력이 생기면 첫 티켓 취소도 롤백한다")
         void refundCompletionRollsBackWhenSecondTicketWasUsed() {
