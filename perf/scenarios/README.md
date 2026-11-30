@@ -2,9 +2,9 @@
 
 ## 티켓팅
 
-좌석 조회는 `ticketing/spread.js`(분산 진입)와 `ticketing/simultaneous.js`(동시 진입)를 사용한다. 선점과 혼합을 포함한 모든 티켓팅 시나리오는 `run-ticketing.sh`로 실행한다. `users.csv`는 공통 시드가 만든 서로 다른 사용자 토큰을 사용하며, 파일은 Git에 올리지 않는다.
+좌석 화면 진입은 `ticketing/page.js`, 좌석 조회만 보는 동시 진입은 `ticketing/simultaneous.js`를 사용한다. 선점과 혼합을 포함한 모든 티켓팅 시나리오는 `run-ticketing.sh`로 실행한다. `users.csv`는 공통 시드가 만든 서로 다른 사용자 토큰을 사용하며, 파일은 Git에 올리지 않는다.
 
-조회·페이지·혼합 시나리오는 사용자당 최초 `/seats` 요청을 한 번 수행한다. 자동 폴링은 없다. `REFRESH_COUNT`를 지정하면 각 사용자가 수동 새로고침 버튼을 누르는 상황을 가정해 `/seats/status`를 지정 횟수만큼 조회한다. 목록이 일치하지 않으면 전체 좌석을 다시 조회한다. `burst`는 최초 전체 목록 조회만 한 번 수행한다.
+조회·페이지·혼합 시나리오는 사용자당 최초 `/seats` 요청을 한 번 수행한다. 자동 폴링은 없다. `REFRESH_COUNT`를 지정하면 각 사용자가 수동 새로고침 버튼을 누르는 상황을 가정해 `/seats/status`를 지정 횟수만큼 조회한다. 목록이 일치하지 않으면 전체 좌석을 다시 조회한다.
 
 ```bash
 export BASE_URL="http://<테스트-서버>:8080"
@@ -13,20 +13,50 @@ export PERF_ALLOWED_APP_HOSTS="<테스트-서버>"
 export PERFORMANCE_ID=<회차_ID>
 export USERS_CSV="$PWD/perf/seed/out/users.csv"
 
-perf/scenarios/run-ticketing.sh spread 100
-perf/scenarios/run-ticketing.sh simultaneous 100
 perf/scenarios/run-ticketing.sh page 100
+POLL_ENTRY=simultaneous perf/scenarios/run-ticketing.sh page 100
+perf/scenarios/run-ticketing.sh simultaneous 100
 ```
 
 숫자는 전체 사용자 수다. 각 사용자는 한 번 진입하며 `DURATION`은 적용되지 않는다. `MAX_DURATION`(기본 5분)은 완료 제한 시간이다. 예: `REFRESH_COUNT=2 REFRESH_INTERVAL_SECONDS=30 perf/scenarios/run-ticketing.sh page 100`은 사용자당 30초 간격으로 두 번의 수동 새로고침을 가정한다. 실제 사용자의 새로고침 빈도를 뜻하지 않는다. 기존 3초 폴링 결과와 요청 수 및 응답시간을 직접 비교하지 않는다. 실행기는 CSV 계정을 사용하며, 같은 서버 주소·회차에서 이미 배정한 사용자 ID를 `.ai-output/perf/ticketing-account-ledger.sqlite3`에 기록하고 건너뛴다. 과거 요약에 계정 정보가 있으면 해당 기록도 반영한다. 실패·중단된 실행의 배정도 유지한다. 직접 JS를 실행하거나 다른 컴퓨터에서 실행한 결과, 다른 주소로 접근한 같은 서버의 기록은 공유되지 않으므로 별도 조율이 필요하다. HTTP 사용 시 토큰은 암호화되지 않는다. 시작 전에 perf 프로필, 테스트 DB, 회차와 토큰 유효기간을 확인한다.
 
 `page`는 로그인 완료 사용자의 첫 진입에서 좌석과 구매 가능 정보를 병렬 조회하고 기본적으로 추가 조회 없이 종료한다. 기본 진입은 3초 분산이며 `POLL_ENTRY=simultaneous`로 동시 진입을 지정한다. 포커스 복귀·선점 이후의 갱신은 포함하지 않는다. 구매 가능 정보 API가 배포된 이미지가 필요하다. `ticket_availability_requests`, `ticket_availability_errors`, `ticket_availability_duration`으로 해당 API를 따로 확인한다.
 
-다른 시나리오는 `hot`, `overlap`, `distributed`, `replay`, `mixed`, `mixed-distributed`다. 선점·혼합 요청은 좌석 상태를 변경하므로 실험 간 복원과 정합성 점검이 필요하다. 요약 결과는 `.ai-output/perf/ticketing-<시나리오>/summary-<UTC 날짜시간>.json`, HTML 보고서는 같은 폴더의 `report-<UTC 날짜시간>.html`에 자동 저장된다. 예: `.ai-output/perf/ticketing-spread/summary-20261118T010203Z.json`. k6 표준 출력과 오류는 같은 폴더의 `k6-<UTC 날짜시간>.log`에 저장되며 터미널에도 표시된다. 실행 중에는 `http://localhost:5665`에서 대시보드를 볼 수 있다. 실행기가 기본으로 대시보드와 HTML 내보내기를 켜므로 별도 k6 환경변수를 지정하지 않아도 된다.
+`ticket_page_entry_duration`은 최초 두 요청의 `http.batch` 시작부터 둘 다 끝날 때까지의 시간으로, 연결 수립·요청 대기를 포함한다. 분산 진입을 위한 사전 대기, 응답 검증, 수동 새로고침과 브라우저 렌더링은 포함하지 않는다. 결과의 `ticket_page_entry_duration{outcome:ok}` p95로 두 응답이 모두 정상인 경우를 확인하고, `outcome:error` 건수와 기존 오류율도 함께 본다. 전체 지표에는 실패도 포함되며 별도의 1초 임계값은 강제하지 않는다. 실행 전에 생성된 과거 결과에는 이 지표가 없다.
 
-`burst`는 준비된 각 사용자가 정해진 시각에 좌석 조회를 한 번씩 보낸다. 예를 들어 `perf/scenarios/run-ticketing.sh burst 5000`은 서로 다른 미사용 토큰 5,000개가 필요하다. 실행 전 좌석 및 관리 지표 확인 요청이 각각 한 번 추가된다. 기본적으로 준비 완료 20초 후 시작하며 `BURST_DELAY_SECONDS=30`으로 조절한다. `DURATION`은 적용되지 않고 `MAX_DURATION`(기본 5분)에 준비 대기와 응답 대기를 포함한다. `ticket_poll_requests`와 오류 임계값으로 완료 여부를 확인하고, `ticket_burst_start_delay`의 p95·최댓값으로 실제 요청 시작이 얼마나 퍼졌는지 살핀다. 이 값은 요청 전 로컬 시각 기준이며 서버 도착 시각은 아니다. 부하 생성기 성능이나 VU 초기화 때문에 설정 인원이 정확히 동시에 도착한다고 보장하지 않는다. 각 테스트 환경에 필요한 수만큼의 유효하고 미사용인 계정을 준비한다.
+다른 시나리오는 `hot`, `overlap`, `distributed`, `replay`, `mixed`, `mixed-distributed`, `checkout`이다. 선점·혼합 요청은 좌석 상태를 변경하므로 실험 간 복원과 정합성 점검이 필요하다. 요약 결과는 `.ai-output/perf/ticketing-<시나리오>/summary-<UTC 날짜시간>.json`, HTML 보고서는 같은 폴더의 `report-<UTC 날짜시간>.html`에 자동 저장된다. 예: `.ai-output/perf/ticketing-page/summary-20261118T010203Z.json`. k6 표준 출력과 오류는 같은 폴더의 `k6-<UTC 날짜시간>.log`에 저장되며 터미널에도 표시된다. 실행 중에는 `http://localhost:5665`에서 대시보드를 볼 수 있다. 실행기가 기본으로 대시보드와 HTML 내보내기를 켜므로 별도 k6 환경변수를 지정하지 않아도 된다.
 
-좌석 응답 압축 비교는 같은 서버와 데이터 조건에서 `SEAT_ENCODING=identity perf/scenarios/run-ticketing.sh burst 500`과 `SEAT_ENCODING=gzip perf/scenarios/run-ticketing.sh burst 500`을 각각 실행한다. 기본값은 identity다. gzip을 요청했는데 준비 요청에서 압축되지 않으면 테스트를 중단하며, 본 요청의 `ticket_seat_encoding_errors`와 `ticket_seat_gzip_responses`로 적용 여부를 확인한다. 2KB 미만 응답은 서버가 압축하지 않으므로 gzip 비교에 적합하지 않다. 요약의 `conditions.seatEncoding`, `data_received`, 응답 시간과 서버 CPU를 함께 비교한다. 서버는 회차별 좌석 조회 JSON에만 압축을 적용한다. `HTTP_COMPRESSION_ENABLED=false`로 압축을 끌 수 있고 변경 후 앱을 재시작해야 한다.
+진입 방식(`POLL_ENTRY`)은 `page`와 `mixed`·`mixed-distributed`의 조회자에만 적용한다. 기본은 3초 분산이다. `simultaneous`와 선점 시나리오(`hot`, `overlap`, `distributed`, `replay`)는 항상 모든 사용자가 동시에 출발한다. `mixed`의 선점자는 조회자와 같은 방식으로 출발한다(동시 진입이면 함께, 분산 진입이면 같은 3초 구간에 고르게). 조회와 선점이 실제로 겹쳤는지는 선점의 `ticket_start_offset{phase:hold}`와 조회의 `ticket_entry_end_offset`(시작부터 화면 진입 응답 완료까지)을 비교해 확인한다. 선점 출발이 조회 완료보다 늦으면 두 부하가 겹치지 않은 실행이다.
+
+`START_DELAY_SECONDS`(기본 0)를 주면 `simultaneous`, `page`, `mixed`의 모든 사용자가 준비를 마친 뒤 그 초만큼 지난 같은 시각에 출발한다. 사용자가 많아 VU 시작 자체가 출발을 퍼뜨릴 때 쓴다. 이때 `ticket_start_offset`과 `ticket_entry_end_offset`은 지정 시각 기준이고, `MAX_DURATION`에 대기 시간이 포함된다.
+
+`ticket_start_offset`은 시나리오 시작부터 각 사용자의 첫 요청 직전까지의 시간이다. `{phase:entry}`는 조회, `{phase:hold}`는 선점이다. 동시 진입에서는 p95가 수십 ms 안이어야 부하 발생기가 동시 출발을 만든 것이다. 수백 ms 이상이면 그 실행은 부하 발생기 쪽 원인을 먼저 의심한다. 분산 진입에서는 0~3초에 고르게 퍼지는 것이 정상이다. 요청 전 로컬 시각 기준이며 서버 도착 시각은 아니다.
+
+`mixed`·`mixed-distributed`의 조회자는 `page`와 같이 좌석과 구매 가능 정보를 병렬 조회하고 `ticket_page_entry_duration`을 남긴다. 선점 지연은 `ticket_hold_duration{outcome:created}`와 `{outcome:unavailable}`을 따로 본다. `replay`는 첫 요청이 `{outcome:created}`, 같은 키 재요청이 `{outcome:replay_ok}`로 기록되므로 태그 없는 `ticket_hold_duration`은 두 요청이 섞인 분포다.
+
+도착률 모드: `ARRIVAL_RATE`(초당 사용자 수)와 `ARRIVAL_SECONDS`(유지 시간)를 주면 `simultaneous`, `page`, `mixed`, `mixed-distributed`, `checkout`이 k6 `constant-arrival-rate`로 실행된다. 사용자 수(`USERS`, mixed는 조회자와 선점자를 합친 수)는 두 값의 곱이어야 한다. mixed는 도착 순서에 선점자를 고르게 섞어(선점자 비율이 실행 내내 같다) 선점자는 선점만, 나머지는 화면 진입만 한다. 지속 부하에서 선점 지연을 볼 때 쓴다. `mixed-distributed`는 선점자 수만큼 빈 좌석이 있어야 하고 선점이 5분 동안 좌석을 잡으므로, 연달아 잴 때는 남은 빈 좌석을 확인한다. 예: `ARRIVAL_RATE=167 ARRIVAL_SECONDS=60 perf/scenarios/run-ticketing.sh page 10020`. 반복 하나가 사용자 한 명이고 계정은 겹치지 않는다. 순간 몰림이 아니라 계속 들어오는 부하에서 서버 처리 한계를 본다. `POLL_ENTRY`와 `START_DELAY_SECONDS`는 쓰지 않는다. 부하 발생기가 목표 유입을 만들었는지는 `dropped_iterations`(0이어야 통과)와 `ticket_arrival_lag`(예정 시각보다 늦게 출발한 시간)로 본다. VU 수는 `ARRIVAL_PRE_VUS`(기본 초당 인원 x (2초 + F5 반복 횟수 x 간격), 최대 1,000. 너무 크면 시작 전 VU 생성에 몇 분이 걸린다), `ARRIVAL_MAX_VUS`(기본 x20, 최대 6,000)로 바꾼다. 이 모드의 `ticket_start_offset`은 시작부터의 경과 시간이라 출발 지연 판정에 쓰지 않는다.
+
+다시 진입(F5) 반복: `RELOAD_COUNT`(0~100)와 `RELOAD_INTERVAL_SECONDS`(기본 5)를 주면 `page`가 첫 화면 진입 뒤 그 간격마다 화면 진입(좌석 + 구매 가능 정보)을 같은 사용자로 다시 보낸다. 들어온 뒤 좌석이 풀리길 기다리며 새로고침하는 상황이다. `ticket_page_reloads`(사용자 x 횟수와 같아야 통과)와 `ticket_page_reload_duration`(성공·실패 태그)으로 보고, 받은 양은 k6 `data_received`로 본다. 버튼 새로고침(`REFRESH_COUNT`, 상태만 조회)과 함께 쓰지 않는다. 도착률 모드, `SEAT_CHECK=light`와 함께 쓸 수 있다.
+
+좌석 응답 검증 수준: `SEAT_CHECK=light`(`simultaneous`, `page`, `mixed` 조회자, `REFRESH_COUNT` 없이)는 사용자 좌석 응답 본문을 k6가 받아 두지 않고(`responseType: none`, 풀거나 파싱하지 않음) 상태 코드 200, 압축 헤더, `Content-Length`가 준비 요청 응답의 절반 이상인지만 본다. 기본 `full`은 본문을 파싱해 좌석 수까지 확인한다. 부하 발생기 CPU가 먼저 한계에 닿는 처리량 측정에 쓴다. 구매 가능 정보 응답은 두 수준 모두 본문을 검증한다.
+
+`checkout`은 사용자마다 서로 다른 좌석을 선점한 뒤 `POST /api/ticket-reservations/{id}/checkout`(공통 주문 준비)과 `POST /api/payments`(결제 준비, `payableType=TICKET`)까지 보낸다. 결제 승인(`/api/payments/confirm`)은 보내지 않는다. 승인 전 READY 시도는 결과 미확정 보호를 켜지 않으므로 checkout 5분 뒤 결제 기한 만료 스케줄러가 예약을 만료하고 좌석을 돌려준다. 같은 회차에서 다시 재려면 5분 안에 선점한 좌석 합이 남은 좌석보다 적어야 한다. 공통 결제 테이블에 READY 시도가 쌓이므로 공용 perf DB에서는 결제 담당에게 알린다. 실제 PG는 부르지 않는다.
+
+단계별 지연은 `ticket_hold_duration{outcome:created}`, `ticket_checkout_duration{outcome:ok}`(잠금 경합은 `lock_timeout`), `ticket_payment_prepare_duration{outcome:ok}`로 보고, 선점 시작부터 결제 준비 응답까지는 `ticket_journey_duration{outcome:ok}`로 본다. 결제 준비까지 끝난 사용자 수는 `ticket_outcomes{outcome:prepared}`다. 한 단계라도 실패하면 그 사용자는 다음 단계를 보내지 않고 예상 밖 결과로 세어 실행이 실패한다. checkout 완료 수, 결제 준비 완료 수, 결제 준비 성공 수가 참가자 수와 다르면 실행이 실패하므로, 완료 제한 시간(`MAX_DURATION` + `GRACEFUL_STOP`, 기본 30초)을 넘겨 중단된 실행도 실패로 끝난다. `CHECKOUT_PAGE_ENTRY=1`이면 선점 전에 좌석 화면 진입(좌석·구매 가능 정보)을 먼저 보내고 `page`와 같은 기준으로 검증한다. 화면 진입이 실패하면 선점을 보내지 않고 실패로 센다. 화면 진입 시간은 `ticket_page_entry_duration`에 따로 남기고 `ticket_journey_duration`에는 넣지 않는다. 선점 출발 시각(`ticket_start_offset{phase:hold}`)은 화면 진입이 끝난 뒤 선점 직전에 기록한다.
+
+`checkout`도 도착률 모드로 돌릴 수 있다(`ARRIVAL_RATE`, `ARRIVAL_SECONDS`, `USERS` = 두 값의 곱). 사용자 한 명이 좌석 하나를 결제 기한(5분) 동안 쓰므로, 초당 200명으로 60초면 좌석 12,000석이 필요하다. 한 회차(1,000석)로 모자라면 `PERFORMANCE_IDS`에 회차 ID를 쉼표로 적는다(`PERFORMANCE_ID`도 포함). 사용자 n은 `n % 회차 수`번째 회차의 빈 좌석 중 `floor(n / 회차 수)`번째를 쓰고, 준비 단계에서 회차마다 빈 좌석이 `ceil(USERS / 회차 수)`석 이상인지 확인한다. 회차는 `backend/scripts/seed/ticketing/seed.sh`를 여러 번 돌려 만든다. 계정 장부는 `PERFORMANCE_ID` 기준이다. 출발 지연은 `ticket_arrival_lag`로 본다. 예: `ARRIVAL_RATE=200 ARRIVAL_SECONDS=60 PERFORMANCE_IDS=1,2,...,12 PERFORMANCE_ID=1 CHECKOUT_PAGE_ENTRY=1 perf/scenarios/run-ticketing.sh checkout 12000`.
+
+`queue`는 대기열을 거쳐 예매한다([ADR-0010](../../docs/decisions/0010-ticketing-waiting-room.md)). 서버에서 `restless.ticketing.queue.enabled=true`(perf는 `TICKETING_QUEUE_ENABLED=true`와 `TICKETING_QUEUE_SIGNING_KEY`)여야 한다. 꺼져 있으면 준비 단계에서 `queue setup failed`로 멈춘다. 사용자 한 명은 아래 순서로 움직인다.
+
+1. `POST /api/performances/{id}/queue`로 진입한다. 바로 입장권을 받거나 대기표를 받는다.
+2. 기다리면 응답의 `pollAfterMs`(서버가 알려 주는 차례까지 남은 시간)만큼 쉬고 `GET .../queue/status`(`Queue-Ticket` 헤더)를 다시 부른다. 입장권 만료 뒤 같은 대기표면(409 `TICKET_QUEUE_REENTRY_REQUIRED`) 다시 진입한다.
+3. 입장권을 `Queue-Pass` 헤더에 붙여 좌석 화면(좌석 + 구매 가능 정보)을 받는다. `SEAT_CHECK=light`를 쓸 수 있다.
+4. 선점한다. 사용자마다 다른 좌석부터 시작하고 `SEAT_UNAVAILABLE`이면 다른 좌석으로 `HOLD_ATTEMPTS`(기본 2)번까지 시도한다. 모두 실패해도 정상 결과(`hold_unavailable`)다. 좌석보다 사람이 많은 대표 시나리오를 그대로 돌릴 수 있다.
+5. `QUEUE_CHECKOUT=1`(기본)이면 선점한 사람만 checkout과 결제 준비까지 보낸다. 승인은 보내지 않는다.
+
+모든 사용자가 입장권을 받아야 통과한다(`ticket_queue_admitted`). 진입부터 입장권까지는 `ticket_queue_wait_duration`, 시나리오 시작부터 입장권을 받은 시각은 `ticket_queue_admitted_offset`(최댓값이 마지막 입장 시각), 사용자 한 명의 순번 조회 횟수는 `ticket_queue_polls`로 본다. `QUEUE_MAX_WAIT_SECONDS`(기본 180)를 넘게 기다리면 `queue_timeout`으로 센다. 준비 단계가 사용자 0번으로 입장권을 하나 더 받는다. 기다리는 동안 VU를 쥐므로 도착률 모드의 VU 상한 기본값은 초당 인원 x 120(최대 20,000)이다. 예(대표 시나리오, 서버 4대): `ARRIVAL_RATE=1000 ARRIVAL_SECONDS=10 BASE_URLS=http://a:8080,http://b:8080,http://c:8080,http://d:8080 BASE_URL=http://a:8080 SEAT_CHECK=light perf/scenarios/run-ticketing.sh queue 10000`. 같은 순간 몰림은 도착률 없이 `run-ticketing.sh queue 2000`처럼 돌린다.
+
+좌석 응답 압축 비교는 같은 서버와 데이터 조건에서 `SEAT_ENCODING=identity perf/scenarios/run-ticketing.sh simultaneous 500`과 `SEAT_ENCODING=gzip perf/scenarios/run-ticketing.sh simultaneous 500`을 각각 실행한다. 기본값은 identity다. gzip을 요청했는데 준비 요청에서 압축되지 않으면 테스트를 중단하며, 본 요청의 `ticket_seat_encoding_errors`와 `ticket_seat_gzip_responses`로 적용 여부를 확인한다. 2KB 미만 응답은 서버가 압축하지 않으므로 gzip 비교에 적합하지 않다. 요약의 `conditions.seatEncoding`, `data_received`, 응답 시간과 서버 CPU를 함께 비교한다. 서버는 회차별 좌석 조회 JSON에만 압축을 적용한다. `HTTP_COMPRESSION_ENABLED=false`로 압축을 끌 수 있고 변경 후 앱을 재시작해야 한다.
 
 ### 테스트 중 서버 지표를 CSV로 수집
 

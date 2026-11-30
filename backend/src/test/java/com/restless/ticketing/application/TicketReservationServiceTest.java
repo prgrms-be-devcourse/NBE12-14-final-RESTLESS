@@ -3,8 +3,13 @@ package com.restless.ticketing.application;
 import com.restless.ticketing.application.dto.TicketReservationInfo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -22,6 +27,7 @@ import com.restless.concert.domain.Venue;
 import com.restless.concert.domain.VenueLayout;
 import com.restless.concert.domain.VenueSeat;
 import com.restless.concert.domain.VenueSection;
+import com.restless.concert.application.ConcertQueryService;
 import com.restless.concert.application.OrganizerPerformanceService;
 import com.restless.concert.application.OrganizerConcertService;
 import com.restless.concert.infrastructure.PerformanceRepository;
@@ -86,6 +92,7 @@ class TicketReservationServiceTest {
     @Autowired private OrganizerPerformanceService organizerPerformances;
     @Autowired private OrganizerConcertService organizerConcerts;
     @MockitoSpyBean private PerformanceRepository performanceRepository;
+    @MockitoSpyBean private ConcertQueryService concertQueryService;
 
     // 만료 시점은 DB fixture로 제어하고 실제 만료 서비스를 직접 호출한다.
     @MockitoBean
@@ -180,6 +187,146 @@ class TicketReservationServiceTest {
                 Integer.class, fixture.performanceId())).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT SUM(reserved_count) FROM ticket_purchase_limits WHERE performance_id = ?",
                 Integer.class, fixture.performanceId())).isEqualTo(2);
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @ValueSource(strings = {"HELD", "PAYMENT_PENDING", "SOLD"})
+    @DisplayName("유효하게 선점됐거나 결제 중이거나 판매된 좌석이 섞이면 좌석을 잠그지 않고 전체를 거절한다")
+    void takenSeatIsRejectedBeforeSeatLock(String ownerState) {
+        TicketReservationInfo owner = reserve(fixture.firstUserId(), "owner", List.of(seat(1)));
+        if (!ownerState.equals("HELD")) {
+            // 결제 중·판매된 좌석은 최초 선점 기한이 지나도 사용 중이다.
+            markExpired(owner.reservationId());
+        }
+        if (ownerState.equals("PAYMENT_PENDING")) {
+            jdbc.update("UPDATE ticket_reservations SET status = 'PAYMENT_PENDING', checkout_started_at = UTC_TIMESTAMP(6), payment_expires_at = DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 5 MINUTE) WHERE id = ?",
+                    owner.reservationId());
+        } else if (ownerState.equals("SOLD")) {
+            jdbc.update("UPDATE ticket_reservations SET status = 'CONFIRMED' WHERE id = ?", owner.reservationId());
+            jdbc.update("UPDATE seat_holds SET status = 'CONFIRMED' WHERE reservation_id = ?", owner.reservationId());
+            jdbc.update("UPDATE performance_seats SET status = 'SOLD' WHERE id = ?", seat(1));
+        }
+        var seatsBefore = jdbc.queryForList("SELECT id, status, current_hold_id FROM performance_seats WHERE performance_id = ? ORDER BY id",
+                fixture.performanceId());
+        clearInvocations(seatRepository);
+
+        assertError(() -> reserve(fixture.secondUserId(), "late", List.of(seat(0), seat(1))), ErrorCode.SEAT_UNAVAILABLE);
+
+        verify(seatRepository, never()).findLockedById(any());
+        assertThat(count("ticket_reservations")).isEqualTo(1);
+        assertThat(count("seat_holds")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ticket_purchase_limits WHERE user_id = ? AND performance_id = ?",
+                Integer.class, fixture.secondUserId(), fixture.performanceId())).isZero();
+        assertThat(jdbc.queryForList("SELECT id, status, current_hold_id FROM performance_seats WHERE performance_id = ? ORDER BY id",
+                fixture.performanceId())).isEqualTo(seatsBefore);
+    }
+
+    @Test
+    @DisplayName("기한이 지난 HELD 예약의 좌석은 미리 거절하지 않고 잠금 경로에서 정리한 뒤 선점한다")
+    void expiredHeldSeatStillTakesLockPath() {
+        TicketReservationInfo old = reserve(fixture.firstUserId(), "expired-owner", List.of(seat(1)));
+        markExpired(old.reservationId());
+        clearInvocations(seatRepository);
+
+        TicketReservationInfo next = reserve(fixture.secondUserId(), "after-expiry", List.of(seat(1)));
+
+        verify(seatRepository, atLeastOnce()).findLockedById(seat(1));
+        assertThat(reservationStatus(old.reservationId())).isEqualTo("RELEASED");
+        assertStoredReservation(next, 1);
+    }
+
+    @Test
+    @DisplayName("미리 거절은 활성 예약 같은 앞선 검증의 오류를 바꾸지 않는다")
+    void takenSeatCheckKeepsEarlierErrors() {
+        reserve(fixture.firstUserId(), "owner", List.of(seat(1)));
+        reserve(fixture.secondUserId(), "active", List.of(seat(2)));
+
+        assertError(() -> reserve(fixture.secondUserId(), "second-request", List.of(seat(1))), ErrorCode.ACTIVE_RESERVATION_EXISTS);
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @EnumSource(TicketReservationStatus.class)
+    @DisplayName("같은 회차의 HELD·PAYMENT_PENDING·RECONCILING 예약만 새 선점을 막고 나머지 상태는 막지 않는다 (#589)")
+    void onlyActiveStatusesBlockNewReservation(TicketReservationStatus state) {
+        TicketReservationInfo existing = reserve(fixture.firstUserId(), "existing", List.of(seat(0)));
+        jdbc.update("UPDATE ticket_reservations SET status = ? WHERE id = ?", state.name(), existing.reservationId());
+
+        boolean active = state == TicketReservationStatus.HELD
+                || state == TicketReservationStatus.PAYMENT_PENDING
+                || state == TicketReservationStatus.RECONCILING;
+        if (active) {
+            assertError(() -> reserve(fixture.firstUserId(), "next", List.of(seat(2))), ErrorCode.ACTIVE_RESERVATION_EXISTS);
+            assertThat(count("ticket_reservations")).isEqualTo(1);
+        } else {
+            TicketReservationInfo next = reserve(fixture.firstUserId(), "next", List.of(seat(2)));
+            // 상태만 바꾼 준비라 구매 관리 수량은 확인하지 않고, 새 예약이 좌석을 잡았는지만 본다.
+            assertThat(reservationStatus(next.reservationId())).isEqualTo("HELD");
+            assertThat(count("ticket_reservations")).isEqualTo(2);
+        }
+    }
+
+    @Test
+    @DisplayName("확실히 사용 중인 좌석만 고른 요청은 선점 트랜잭션을 열지 않고 거절한다 (#572)")
+    void certainlyTakenSeatIsRejectedBeforeTransaction() {
+        reserve(fixture.firstUserId(), "owner", List.of(seat(1)));
+        clearInvocations(reservationRepository, purchaseLimitRepository, seatRepository);
+
+        assertError(() -> reserve(fixture.secondUserId(), "late", List.of(seat(1))), ErrorCode.SEAT_UNAVAILABLE);
+
+        // 트랜잭션의 첫 조회(같은 요청 키 확인)와 구매 관리 행 생성, 좌석 잠금이 모두 없다.
+        verify(reservationRepository, never()).findOwnerByUserIdAndRequestKey(any(), any());
+        verify(purchaseLimitRepository, never()).saveAndFlush(any());
+        verify(seatRepository, never()).findLockedById(any());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ticket_purchase_limits WHERE user_id = ? AND performance_id = ?",
+                Integer.class, fixture.secondUserId(), fixture.performanceId())).isZero();
+        assertThat(count("ticket_reservations")).isEqualTo(1);
+    }
+
+    @ParameterizedTest(name = "{displayName} [{0}]")
+    @ValueSource(strings = {"LIMIT", "NOT_OPEN", "CLOSED", "UNPUBLISHED"})
+    @DisplayName("좌석이 사용 중이어도 구매 한도·예매 기간·비공개 회차 오류가 먼저 나온다 (#572)")
+    void earlierErrorsWinOverTakenSeatBeforeTransaction(String condition) {
+        reserve(fixture.firstUserId(), "owner", List.of(seat(1)));
+        ErrorCode expected = switch (condition) {
+            case "LIMIT" -> {
+                jdbc.update("INSERT INTO ticket_purchase_limits (user_id, performance_id, reserved_count, confirmed_count) VALUES (?, ?, 0, 3)",
+                        fixture.secondUserId(), fixture.performanceId());
+                yield ErrorCode.TICKET_LIMIT_EXCEEDED;
+            }
+            case "NOT_OPEN" -> {
+                jdbc.update("UPDATE performances SET booking_opens_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 1 HOUR), booking_closes_at=DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 2 HOUR) WHERE id=?", fixture.performanceId());
+                yield ErrorCode.BOOKING_NOT_OPEN;
+            }
+            case "CLOSED" -> {
+                jdbc.update("UPDATE performances SET booking_opens_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 2 HOUR), booking_closes_at=UTC_TIMESTAMP(6) WHERE id=?", fixture.performanceId());
+                yield ErrorCode.BOOKING_CLOSED;
+            }
+            default -> {
+                jdbc.update("UPDATE concerts SET is_published = FALSE WHERE venue_id = ?", fixture.venueId());
+                yield ErrorCode.NOT_FOUND;
+            }
+        };
+
+        assertError(() -> reserve(fixture.secondUserId(), "late", List.of(seat(1))), expected);
+    }
+
+    @Test
+    @DisplayName("이미 성공한 요청을 같은 키로 다시 보내면 좌석이 사용 중이어도 원래 예약을 돌려준다 (#572)")
+    void replayOfOwnHoldIsNotRejectedBeforeTransaction() {
+        TicketReservationInfo original = reserve(fixture.firstUserId(), "mine", List.of(seat(1)));
+
+        assertThat(reserve(fixture.firstUserId(), "mine", List.of(seat(1)))).isEqualTo(original);
+        assertThat(count("ticket_reservations")).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("빈 좌석 선점은 트랜잭션 전에 회차 정보를 읽지 않고, 사용 중인 좌석일 때만 읽는다 (#576)")
+    void freeSeatSkipsPerformanceLookupBeforeTransaction() {
+        reserve(fixture.firstUserId(), "owner", List.of(seat(1)));
+        verify(concertQueryService, never()).findPublishedBookingPerformance(any());
+
+        assertError(() -> reserve(fixture.secondUserId(), "late", List.of(seat(1))), ErrorCode.SEAT_UNAVAILABLE);
+        verify(concertQueryService).findPublishedBookingPerformance(fixture.performanceId());
     }
 
     @Test
@@ -485,6 +632,20 @@ class TicketReservationServiceTest {
         } finally {
             jdbc.update("DELETE FROM performance_seats WHERE id=?", otherSeat);
         }
+    }
+
+    @Test
+    @DisplayName("배치에 판매 불가 좌석이 있어도 고른 좌석이 모두 판매 가능하면 선점한다")
+    void unsellableSeatOutsideRequestDoesNotBlockReservation() {
+        jdbc.update("""
+                UPDATE layout_seats l JOIN performance_seats s
+                    ON s.layout_id=l.layout_id AND s.venue_seat_id=l.venue_seat_id
+                SET l.is_sellable=false WHERE s.id=?
+                """, seat(2));
+        reserve(fixture.firstUserId(), "sellable-request", List.of(seat(0), seat(1)));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM performance_seats WHERE id IN (?, ?) AND status='HELD'",
+                Integer.class, seat(0), seat(1))).isEqualTo(2);
+        assertThat(count("seat_holds")).isEqualTo(2);
     }
 
     @Test
@@ -834,6 +995,32 @@ class TicketReservationServiceTest {
                 .andExpect(jsonPath("$.activeReservation").doesNotExist());
         mockMvc.perform(get(path, Long.MAX_VALUE).with(jwt().jwt(t -> t.subject(fixture.firstUserId().toString()))))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("구매 가능 정보는 요청한 회차의 수량·진행 중 예약만 보여 주고, 없으면 예약 저장소를 읽지 않는다 (#580)")
+    void bookingAvailabilityIsScopedToThePerformance() throws Exception {
+        jdbc.update("""
+                INSERT INTO performance_seats (performance_id, layout_id, venue_seat_id, grade, price, status, current_hold_id)
+                SELECT ?,layout_id,venue_seat_id,grade,price,'AVAILABLE',NULL FROM performance_seats WHERE id=?
+                """, fixture.otherPerformanceId(), seat(0));
+        Long otherSeat = jdbc.queryForObject("SELECT id FROM performance_seats WHERE performance_id=?", Long.class,
+                fixture.otherPerformanceId());
+        TicketReservationInfo other = service.reserve(fixture.firstUserId(), "other-performance", fixture.otherPerformanceId(),
+                List.of(otherSeat));
+        String path = "/api/performances/{id}/booking-availability";
+        clearInvocations(reservationRepository, purchaseLimitRepository);
+
+        mockMvc.perform(get(path, fixture.performanceId()).with(jwt().jwt(t -> t.subject(fixture.firstUserId().toString()))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reserved").value(0))
+                .andExpect(jsonPath("$.remaining").value(3)).andExpect(jsonPath("$.activeReservation").doesNotExist());
+        verify(reservationRepository, never()).findByIdAndUserId(any(), any());
+        verify(purchaseLimitRepository, never()).findByUserIdAndPerformanceId(any(), any());
+
+        mockMvc.perform(get(path, fixture.otherPerformanceId()).with(jwt().jwt(t -> t.subject(fixture.firstUserId().toString()))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.reserved").value(1))
+                .andExpect(jsonPath("$.activeReservation.reservationId").value(other.reservationId()))
+                .andExpect(jsonPath("$.activeReservation.performanceId").value(fixture.otherPerformanceId()));
     }
 
     @ParameterizedTest(name = "{displayName} [{0}]")

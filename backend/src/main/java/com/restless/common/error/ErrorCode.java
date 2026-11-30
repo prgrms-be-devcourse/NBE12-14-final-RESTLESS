@@ -20,6 +20,8 @@ public enum ErrorCode {
     FILE_SIZE_EXCEEDED(HttpStatus.CONTENT_TOO_LARGE, "파일 크기가 너무 큽니다."),
     TOO_MANY_REQUESTS(HttpStatus.TOO_MANY_REQUESTS, "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요."),
     INTERNAL_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "일시적인 오류가 발생했습니다."),
+    // ADR-0011 도메인별 동시 처리 상한
+    SERVER_BUSY(HttpStatus.SERVICE_UNAVAILABLE, "요청이 몰려 처리하지 못했습니다. 잠시 후 다시 시도해 주세요."),
 
     // 인증, 회원
     INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "이메일 또는 비밀번호가 올바르지 않습니다."),
@@ -92,7 +94,13 @@ public enum ErrorCode {
     FAN_MEETING_NOT_EDITABLE(HttpStatus.CONFLICT, "오픈 전 행사만 수정하거나 취소할 수 있습니다."),
 
     // 드롭 대기열 과부하 (#390)
-    DROP_QUEUE_BUSY(HttpStatus.SERVICE_UNAVAILABLE, "대기열 요청이 몰려 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+    DROP_QUEUE_BUSY(HttpStatus.SERVICE_UNAVAILABLE, "대기열 요청이 몰려 처리하지 못했습니다. 잠시 후 다시 시도해 주세요."),
+
+    // 티켓팅 예매 오픈 대기열 (ADR-0010 실험). restless.ticketing.queue.enabled=true일 때만 나온다.
+    TICKET_QUEUE_ADMISSION_REQUIRED(HttpStatus.FORBIDDEN, "입장권이 필요합니다. 대기열에 들어와 주세요."),
+    TICKET_QUEUE_TOO_MANY_WAITING(HttpStatus.CONFLICT, "다른 창에서 이미 대기 중입니다. 기존 대기 화면을 이용해 주세요."),
+    TICKET_QUEUE_TICKET_INVALID(HttpStatus.BAD_REQUEST, "대기표가 올바르지 않습니다. 대기열에 다시 들어와 주세요."),
+    TICKET_QUEUE_REENTRY_REQUIRED(HttpStatus.CONFLICT, "입장 가능 시간이 지났습니다. 대기열에 다시 들어와 주세요.");
 
     private final HttpStatus httpStatus;
     private final String message;

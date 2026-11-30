@@ -5,22 +5,27 @@ import com.restless.common.error.ErrorCode;
 import com.restless.common.observability.SeatQueryMetrics;
 import com.restless.concert.application.dto.*;
 import com.restless.concert.domain.Concert;
-import com.restless.concert.domain.LayoutSeat;
 import com.restless.concert.domain.Performance;
 import com.restless.concert.domain.Venue;
 import com.restless.concert.infrastructure.ConcertRepository;
-import com.restless.concert.infrastructure.LayoutSeatPositionRepository;
 import com.restless.concert.infrastructure.LayoutSeatRepository;
 import com.restless.concert.infrastructure.PerformanceRepository;
 import com.restless.concert.infrastructure.VenueRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -30,10 +35,11 @@ public class ConcertQueryService {
 
     private final PerformanceRepository performanceRepository;
     private final LayoutSeatRepository layoutSeatRepository;
-    private final LayoutSeatPositionRepository layoutSeatPositions;
+    private final LayoutSeatPositionCache layoutSeatPositions;
     private final ConcertRepository concertRepository;
     private final VenueRepository venueRepository;
     private final SeatQueryMetrics seatQueryMetrics;
+    private final JdbcTemplate jdbc;
 
     /** 페이지에 포함된 회차·물리 좌석만 일괄 조회한다. 다른 도메인에 Repository를 노출하지 않는다. */
     @Transactional(readOnly = true)
@@ -102,25 +108,44 @@ public class ConcertQueryService {
     public PerformanceLayout getPerformanceLayout(Long performanceId) {
         Long layoutId = seatQueryMetrics.measure("performance", () -> performanceRepository.findPublishedLayoutId(performanceId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "공연 회차를 찾을 수 없습니다.")));
-        List<SeatPosition> seats = seatQueryMetrics.measure("layout_seats",
-                () -> layoutSeatPositions.findByLayoutId(layoutId));
-        return new PerformanceLayout(layoutId, seats);
+        return seatQueryMetrics.measure("layout_seats", () -> layoutSeatPositions.get(layoutId));
     }
 
-    /** 구매 가능 정보 조회에는 좌석 배치 없이 회차당 한도만 제공한다. */
-    @Transactional(readOnly = true)
+    /**
+     * 구매 가능 정보 조회에는 좌석 배치 없이 회차당 한도만 제공한다. 좌석 화면 진입마다 불리므로
+     * 트랜잭션·JPA 없이 쿼리 한 번으로 읽는다(#580). 공개 회차가 아니거나 없으면 404다.
+     */
     public int getMaxTicketsPerUser(Long performanceId) {
-        return performanceRepository.findPublishedMaxTicketsPerUser(performanceId)
+        return jdbc.query("""
+                SELECT p.max_tickets_per_user
+                FROM performances p JOIN concerts c ON c.id = p.concert_id
+                WHERE p.id = ? AND c.is_published = TRUE
+                """, (rs, row) -> rs.getInt(1), performanceId).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
     }
 
-    /** 선점에 필요한 회차 정책과 판매 가능한 배치 좌석만 제공한다. */
+    /** 선점에 필요한 회차 정책만 제공한다. */
     @Transactional(readOnly = true)
     public BookingPerformance getBookingPerformance(Long performanceId) {
         Performance performance = performanceRepository.findById(performanceId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND, "공연 회차를 찾을 수 없습니다."));
         if (!concertRepository.isPerformancePublished(performanceId).orElse(false)) throw new BusinessException(ErrorCode.NOT_FOUND);
         return bookingPerformance(performance);
+    }
+
+    /**
+     * 선점 트랜잭션을 열기 전 빠른 거절 판단용(#572). 트랜잭션·잠금 없이 쿼리 한 번으로 공개 회차의 예매 정책을 읽는다.
+     * 공개 회차가 아니거나 없으면 비어 있다. 실제 선점은 {@link #getBookingPerformanceForReservation}으로 다시 읽는다.
+     */
+    public Optional<BookingPerformance> findPublishedBookingPerformance(Long performanceId) {
+        return jdbc.query("""
+                SELECT p.layout_id, p.booking_opens_at, p.booking_closes_at, p.max_tickets_per_user
+                FROM performances p JOIN concerts c ON c.id = p.concert_id
+                WHERE p.id = ? AND c.is_published = TRUE
+                """, (rs, row) -> new BookingPerformance(rs.getLong(1),
+                        rs.getObject(2, LocalDateTime.class).toInstant(ZoneOffset.UTC),
+                        rs.getObject(3, LocalDateTime.class).toInstant(ZoneOffset.UTC), rs.getInt(4)),
+                performanceId).stream().findFirst();
     }
 
     /** 선점 트랜잭션이 끝날 때까지 회차 설정 변경을 막는다. */
@@ -132,12 +157,25 @@ public class ConcertQueryService {
         return bookingPerformance(performance);
     }
 
+    /**
+     * 선점 트랜잭션 안에서 고른 물리 좌석 중 배치에서 판매 가능한 것만 돌려준다.
+     * 배치 좌석 전체를 엔티티로 읽지 않는다(#510).
+     */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public Set<Long> sellableVenueSeatIds(Long layoutId, Collection<Long> venueSeatIds) {
+        if (venueSeatIds.isEmpty()) return Set.of();
+        // JPQL 목록 매개변수는 Hibernate가 실행마다 SQL로 다시 번역하므로 직접 쓴다(#589). 같은 트랜잭션 커넥션을 쓴다.
+        List<Object> args = new ArrayList<>(venueSeatIds.size() + 1);
+        args.add(layoutId);
+        args.addAll(venueSeatIds);
+        String marks = String.join(", ", Collections.nCopies(venueSeatIds.size(), "?"));
+        return Set.copyOf(jdbc.queryForList(
+                "SELECT venue_seat_id FROM layout_seats WHERE layout_id = ? AND is_sellable = TRUE AND venue_seat_id IN (" + marks + ")",
+                Long.class, args.toArray()));
+    }
+
     private BookingPerformance bookingPerformance(Performance performance) {
-        Set<Long> sellableSeatIds = layoutSeatRepository.findAllById_LayoutId(performance.getLayoutId()).stream()
-                .filter(LayoutSeat::isSellable)
-                .map(seat -> seat.getId().getVenueSeatId())
-                .collect(Collectors.toUnmodifiableSet());
         return new BookingPerformance(performance.getLayoutId(), performance.getBookingOpensAt(),
-                performance.getBookingClosesAt(), performance.getMaxTicketsPerUser(), sellableSeatIds);
+                performance.getBookingClosesAt(), performance.getMaxTicketsPerUser());
     }
 }
