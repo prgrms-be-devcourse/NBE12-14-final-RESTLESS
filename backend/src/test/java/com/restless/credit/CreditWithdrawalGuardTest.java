@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 import com.restless.auction.application.AuctionCloseService;
 import com.restless.credit.application.CreditWalletService;
+import com.restless.credit.application.CreditWithdrawalGuard;
 import com.restless.payment.application.payable.RefundContext;
 import com.restless.payment.domain.PaymentRefundKind;
 import java.time.LocalDateTime;
@@ -29,6 +30,7 @@ class CreditWithdrawalGuardTest extends CreditChargeTestSupport {
     @Autowired PasswordEncoder passwordEncoder;
     @Autowired CreditWalletService wallets;
     @Autowired AuctionCloseService closeService;
+    @Autowired CreditWithdrawalGuard guard;
 
     Long member() {
         Long id = f.user("USER");
@@ -141,6 +143,21 @@ class CreditWithdrawalGuardTest extends CreditChargeTestSupport {
         assertThatThrownBy(() -> wallets.forfeitOnWithdrawal(noWallet, java.time.Instant.now()))
                 .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class);
         f.assertInvariants();
+    }
+
+    @Test
+    void Guard가_지갑을_잠근_동안_다른_트랜잭션은_그_지갑을_잠글_수_없다() throws Exception {
+        Long user = member();
+        f.credit(user, 10_000);
+        Long walletId = jdbc.queryForObject("SELECT credit_wallet_id FROM credit_wallets WHERE user_id=?", Long.class, user);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            inTx(() -> {
+                assertThat(guard.hasActiveParticipation(user)).isFalse();
+                var other = pool.submit(() -> inTx(() -> jdbc.queryForObject(
+                        "SELECT credit_wallet_id FROM credit_wallets WHERE credit_wallet_id=? FOR UPDATE NOWAIT", Long.class, walletId)));
+                assertThatThrownBy(() -> other.get(10, TimeUnit.SECONDS)).hasMessageContaining("NOWAIT");
+            });
+        }
     }
 
     @org.junit.jupiter.api.RepeatedTest(20)
