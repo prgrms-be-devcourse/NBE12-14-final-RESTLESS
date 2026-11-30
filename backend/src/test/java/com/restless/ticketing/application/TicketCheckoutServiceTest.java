@@ -423,6 +423,77 @@ class TicketCheckoutServiceTest {
     @Nested
     @DisplayName("결제 대상 조회와 승인 시작")
     class ApprovalPreparation {
+        @Test
+        @DisplayName("주최 취소 이후 공통 결제 승인 요청은 PG 호출 전에 거절된다")
+        void organizerCancellationRejectsCommonPaymentBeforePg() {
+            var reservation = reserve();
+            checkout(reservation);
+            var payment = commonPayments.prepare(new PreparePaymentCommand(fixture.firstUserId(), PayableType.TICKET,
+                    reservation.reservationId(), "cancel-before-confirm-prepare"));
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+            assertThatThrownBy(() -> commonPayments.confirm(new ConfirmPaymentCommand(fixture.firstUserId(), "cancel-before-confirm", payment.pgOrderId(), payment.amount())))
+                    .isInstanceOfSatisfying(BusinessException.class, ex -> {
+                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_NOT_PAYABLE);
+                        assertThat(ex.getDetails()).containsEntry("reason", "TICKET_ORGANIZER_CANCELLED");
+                    });
+            org.mockito.Mockito.verify(fakePg, org.mockito.Mockito.never()).approve(any(PgApproveCommand.class));
+            assertThat(reservationStatus(reservation.reservationId())).isEqualTo("PAYMENT_PENDING");
+            assertHeldSeats(reservation);
+        }
+
+        @Test
+        @DisplayName("주최 취소와 새 승인 시작이 경합하면 선행 커밋을 따르고 취소 표시를 보존한다")
+        void organizerCancellationRacesWithApprovalStart() throws Exception {
+            var reservation = reserve();
+            checkout(reservation);
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            var attempt = new PaymentAttemptContext(9001L, databaseNow());
+            var ready = new CountDownLatch(2);
+            var start = new CountDownLatch(1);
+            var pool = Executors.newFixedThreadPool(2);
+            try {
+                var cancel = pool.submit(() -> { ready.countDown(); await(start); organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId()); return true; });
+                var approval = pool.submit(() -> { ready.countDown(); await(start); return paymentTransaction(() -> paymentService.onApprovalStarting(reservation.reservationId(), attempt)); });
+                assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+                start.countDown();
+                assertThat(cancel.get(20, TimeUnit.SECONDS)).isTrue();
+                var decision = approval.get(20, TimeUnit.SECONDS);
+                assertThat(decision).isIn(ApprovalDecision.accept(), ApprovalDecision.reject("TICKET_ORGANIZER_CANCELLED"));
+                assertThat(instantColumn("organizer_cancelled_at", reservation.reservationId())).isNotNull();
+                assertThat(jdbc.queryForObject("SELECT payment_result_pending FROM ticket_reservations WHERE id=?", Boolean.class, reservation.reservationId()))
+                        .isEqualTo(decision.equals(ApprovalDecision.accept()));
+            } finally {
+                start.countDown(); pool.shutdownNow();
+                assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+            }
+        }
+
+        @Test
+        @DisplayName("주최 취소 전에 checkout했어도 취소 뒤 시작하는 새 승인은 거절한다")
+        void organizerCancellationRejectsNewApprovalAttempt() {
+            var reservation = reserve();
+            var prepared = checkout(reservation);
+            paymentTransaction(() -> { organizerCancellation.cancelReservations(fixture.performanceId(), databaseNow()); return null; });
+            var before = pendingResourceSnapshot(reservation, prepared);
+            var attempt = new PaymentAttemptContext(9001L, databaseNow());
+            assertThat(paymentTransaction(() -> paymentService.onApprovalStarting(reservation.reservationId(), attempt)))
+                    .isEqualTo(ApprovalDecision.reject("TICKET_ORGANIZER_CANCELLED"));
+            assertThat(pendingResourceSnapshot(reservation, prepared)).isEqualTo(before);
+            assertThat(jdbc.queryForObject("SELECT payment_result_pending FROM ticket_reservations WHERE id=?", Boolean.class, reservation.reservationId())).isFalse();
+        }
+
+        @Test
+        @DisplayName("주최 취소 전 수락한 승인 시도의 재수신은 그대로 허용한다")
+        void organizerCancellationPreservesAcceptedAttemptReplay() {
+            var accepted = acceptStart();
+            paymentTransaction(() -> { organizerCancellation.cancelReservations(fixture.performanceId(), databaseNow()); return null; });
+            assertThat(paymentTransaction(() -> paymentService.onApprovalStarting(accepted.reservation().reservationId(), accepted.attempt())))
+                    .isEqualTo(ApprovalDecision.accept());
+            assertThat(paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted))))
+                    .isEqualTo(ApprovalDecision.accept());
+        }
+
         @ParameterizedTest(name = "{displayName} [{0}]")
         @ValueSource(strings = {"START", "APPROVED"})
         @DisplayName("없는 예약의 승인 시작·성공 통지는 거절하고 다른 예약을 보존한다")

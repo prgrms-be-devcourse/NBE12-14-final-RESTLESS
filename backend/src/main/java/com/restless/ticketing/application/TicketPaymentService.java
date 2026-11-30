@@ -102,6 +102,9 @@ public class TicketPaymentService {
             return ApprovalDecision.reject("TICKET_NOT_PAYABLE");
         }
         boolean sameAttempt = reservation.matchesPaymentAttempt(attempt.paymentId(), attempt.approvalStartedAt());
+        if (reservation.getOrganizerCancelledAt() != null && !(reservation.isPaymentResultPending() && sameAttempt)) {
+            return ApprovalDecision.reject("TICKET_ORGANIZER_CANCELLED");
+        }
         if (reservation.isPaymentResultPending() && !sameAttempt) {
             return ApprovalDecision.reject("TICKET_PAYMENT_ATTEMPT_IN_PROGRESS");
         }
