@@ -226,6 +226,15 @@ class ScenarioTest(unittest.TestCase):
         self.assertEqual(metrics['ticket_outcomes{outcome:prepared}']['values']['count'], 1)
         self.assertEqual(metrics['http_reqs']['values']['count'], 7)  # 관리 확인 + 좌석 확인 + 화면 2 + 선점·checkout·결제 준비
 
+    def test_checkout_light_seat_check_skips_seat_body(self):
+        # 큰 회차는 좌석 목록을 풀지 않고 길이만 본다. 정상 길이면 결제 준비까지 가고, 짧은 본문이면 화면 진입 실패로 멈춘다.
+        env = {'CHECKOUT_PAGE_ENTRY': '1', 'SEAT_CHECK': 'light'}
+        metrics = self.run_scenario('checkout', participants='1', extra_env=env)['metrics']
+        self.assertEqual(metrics['ticket_outcomes{outcome:prepared}']['values']['count'], 1)
+        metrics = self.run_scenario('checkout', participants='1', expect_failure=True, short_seats=True, extra_env=env)['metrics']
+        self.assertEqual(metrics['ticket_page_entry_duration{outcome:error}']['values']['count'], 1)
+        self.assertEqual(metrics['ticket_hold_attempts']['values']['count'], 0)
+
     def test_checkout_interrupted_before_payment_fails_run(self):
         # checkout 응답이 완료 제한 시간(+gracefulStop)보다 늦으면 k6가 사용자를 중단한다. 이때 실행이 성공으로 끝나면 안 된다.
         metrics = self.run_scenario('checkout', participants='1', checkout_delay=4, expect_failure=True,
@@ -282,6 +291,20 @@ class ScenarioTest(unittest.TestCase):
                                     env=env, capture_output=True, text=True, timeout=20)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('BASE_URLS must be distinct', result.stdout + result.stderr)
+
+    def test_duplicate_csv_tokens_are_rejected(self):
+        # 계정 검사는 SharedArray를 만들 때 한 번 한다. 토큰이 겹치면 실행 전에 멈춘다.
+        with tempfile.TemporaryDirectory() as tmp:
+            users = Path(tmp) / 'users.csv'
+            users.write_text('user_id,access_token\n1,same\n2,same\n')
+            env = dict(os.environ, BASE_URL=f'http://127.0.0.1:{self.server.server_port}',
+                       MANAGEMENT_URL=f'http://127.0.0.1:{self.server.server_port}', PERFORMANCE_ID='1',
+                       PARTICIPANTS='2', VUS='2', USERS_CSV=str(users), SETUP='csv', RUN_ID='dup-token',
+                       SUMMARY_PATH=str(Path(tmp) / 's.json'))
+            result = subprocess.run(['k6', 'run', '--quiet', str(ROOT / 'perf/scenarios/ticketing/page.js')],
+                                    env=env, capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('needs enough distinct user IDs and access tokens', result.stdout + result.stderr)
 
     def test_csv_setup_does_not_copy_users_to_each_vu(self):
         # setup 반환값은 VU마다 복사되므로 csv 계정 목록을 싣지 않는다. 사용자는 SharedArray에서 고른다.

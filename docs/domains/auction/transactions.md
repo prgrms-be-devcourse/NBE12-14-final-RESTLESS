@@ -2,7 +2,7 @@
 
 > 관련 코드: `backend/src/main/java/com/restless/auction/application/`, `backend/src/main/java/com/restless/credit/application/`
 >
-> 마지막 확인: 2026-11-21 (#316 크레딧 충전 TX-AU-6 추가)
+> 마지막 확인: 2026-11-21 (#316 크레딧 충전 TX-AU-6 추가), 2026-11-30 (TX-AU-4 낙찰 대금 지급, #622)
 
 ## 공통 규칙
 
@@ -96,11 +96,19 @@
 3. `ends_at`을 다시 확인한다. 그사이 연장돼 `지금 < ends_at`이면 끝낸다
 4. 최고 입찰을 찾는다
    - **없으면:** 결과 `UNSOLD`(유찰) 저장
-   - **있으면:** 낙찰자 지갑 `FOR UPDATE` → 확보 `CAPTURED` → 지갑 `balance −= 금액`, `reserved −= 금액` → 내역 `CAPTURE` → 결과 `SOLD`(낙찰) 저장
+   - **있으면:** (#622)
+     1. 판매자 지갑을 **잠그지 않고** 조회해 없을 때만 만든다. 있는 지갑에 `INSERT ... ON DUPLICATE KEY UPDATE`를 하면 그 행이 먼저 잠겨 지갑 ID 순서가 깨진다
+     2. 낙찰자와 판매자 지갑을 ID 오름차순으로 `FOR UPDATE`
+     3. 확보 금액이 낙찰 금액과 같은지 확인. 다르면 예외로 전체 롤백
+     4. 확보 `CAPTURED` → 낙찰자 지갑 `balance −= 금액`, `reserved −= 금액` → 내역 `CAPTURE`
+     5. 판매자 지갑 `balance += 금액` → 내역 `SALE`
+     6. 결과 `SOLD`(낙찰)와 `seller_credited_amount` 저장
 5. 경매 `CLOSED`, `closed_at = 지금`, `revision += 1`
 6. 커밋 → `AuctionChangedEvent` 발행
 
 한 경매의 종료가 실패해도 다른 경매의 종료에는 영향이 없다. 실패한 경매는 다음 주기에 다시 시도한다.
+
+같은 판매자의 경매가 동시에 끝나면 판매자 지갑에서 줄을 선다. 판매자나 낙찰자가 참여한 다른 입찰도 지갑 잠금을 잠시 기다릴 수 있다. 얼마나 기다리는지는 아직 측정하지 않았다.
 
 ## TX-AU-5. 경매 수정, 삭제
 
@@ -134,6 +142,43 @@
 | 환불 완료 | 보상 취소만 올 수 있다. 충전 주문·지갑을 바꾸지 않는다 |
 
 지급 중 DB 오류는 예외로 던진다. 지갑, 내역, 충전 주문, 결제 상태가 함께 롤백되고 결제는 처리 중·불명확으로 남아 재확인 작업이 다시 확정한다 (`CreditChargeFailureTest`).
+
+## 2차 추가 트랜잭션 (DECIDED 2026-11-30, 미구현)
+
+정책은 [policy.md](policy.md) 7.2~7.6절. 아래 잠금 순서는 모두 지갑 행이 마지막이라 기존 순서와 순환하지 않는다.
+
+| 트랜잭션 | 잠금 순서 |
+|---|---|
+| TX-AU-7 환불 | 결제 행 → (환불 행) → 충전 주문 행 → 지갑 행 |
+| TX-AU-8 모의 출금 | 지갑 행 |
+| TX-AU-9 탈퇴 소멸 | 지갑 행 |
+
+### TX-AU-7. 충전 환불
+
+공통 손님 환불(`POST /api/payments/{paymentId}/refunds`)을 그대로 쓴다. 결제 모듈은 고치지 않는다. 크레딧 결과 처리기만 구현한다 (모두 `MANDATORY`, PG 호출은 트랜잭션 밖).
+
+| 호출 | 동작 |
+|---|---|
+| `onRefundRequesting` | 충전 주문 행 잠금 → `PAID`이고 같은 결제인지 확인 → 지갑 행 잠금 → 사용 가능액 확인 → `balance −= 금액`, `refund_attempt += 1`, 내역 `REFUND` → `REFUND_PENDING`. 부족하면 `CREDIT_ALREADY_USED`, 상태가 다르면 `CHARGE_NOT_REFUNDABLE`로 거절하고 아무것도 바꾸지 않는다 |
+| `onRefunded` (손님 환불) | 충전 주문 행 잠금 → `REFUND_PENDING`이면 `REFUNDED`. 이미 `REFUNDED`면 아무것도 하지 않는다. 지갑은 건드리지 않는다 |
+| `onRefunded` (보상 취소) | 지금과 같다. 아무것도 바꾸지 않는다 |
+| `onRefundRejected` | 충전 주문 행 잠금 → `REFUND_PENDING`이면 지갑 행 잠금 → `balance += 금액`, 내역 `REFUND_REVERT` → `PAID` |
+
+상태가 맞지 않는 `onRefunded`는 예외를 던지지 않고 오류 로그와 메트릭으로 남긴다. PG 취소는 이미 끝났기 때문이다.
+
+### TX-AU-8. 모의 출금
+
+1. 같은 회원·같은 요청 키의 출금이 있으면 금액을 비교해 돌려준다 (다르면 `IDEMPOTENCY_KEY_CONFLICT`)
+2. 지갑 행 `FOR UPDATE`, 사용 가능액 확인. 부족하면 `CREDIT_INSUFFICIENT`
+3. `credit_withdrawals` 저장, `balance −= 금액`, 내역 `WITHDRAW`
+4. 같은 키가 동시에 와 UNIQUE에 막히면, 롤백된 뒤 새 조회로 1번처럼 돌려준다 (L-04)
+
+### TX-AU-9. 탈퇴 제한과 소멸
+
+- `WithdrawalGuard`를 경매와 크레딧에 하나씩 둔다. 충전 결제 상태는 `PaymentLookup`으로 읽는다.
+- 크레딧은 `MemberWithdrawnEvent`를 **동기 `@EventListener`** 로 받아 같은 트랜잭션에서 지갑 행을 잠근다. 묶인 크레딧이 있으면 예외를 던져 탈퇴 전체를 롤백하고, 없으면 보유액을 0으로 만들고 `FORFEIT`을 남긴다. 0이면 내역을 남기지 않는다.
+- **핵심 상태를 이벤트 리스너에 맡기지 않는다는 규칙의 예외다.** 커밋 뒤가 아니라 탈퇴 트랜잭션 안에서 돌고, 실패하면 탈퇴도 롤백된다. 인증의 Refresh Token 폐기와 같은 방식이고 회원 모듈이 크레딧을 알지 않아도 된다. `AFTER_COMMIT`이나 비동기로 바꾸지 않는다.
+- 남는 한계: 탈퇴 확인과 커밋 사이에 시작된 경매 등록이나 충전 결제는 막지 못할 수 있다. 탈퇴 뒤 승인된 충전은 지급되지만 회원이 쓸 수 없으므로 운영 확인 대상이다.
 
 ## 실시간 전달 (트랜잭션 밖)
 
@@ -192,4 +237,6 @@ AuctionChangedEvent (AFTER_COMMIT)
 | 종료 직전 입찰과 종료가 경합 | 스케줄러가 종료 후보를 조회한 뒤 트랜잭션을 시작하기 전에 새 입찰이 들어와 `ends_at`을 늘릴 수 있다. 종료 트랜잭션은 잠금을 얻은 **뒤** `ends_at`을 다시 확인하므로, 연장됐으면 종료하지 않는다. 종료가 먼저 잠금을 얻어 커밋하면, 그 뒤 입찰은 잠금 안의 시각 확인에서 `AUCTION_CLOSED`로 거절된다 |
 | SSE 전송 실패 | 로그와 메트릭을 남긴다. 입찰과 낙찰은 그대로다 |
 | 충전 승인 뒤 지급 반영 중 서버 종료나 DB 오류 | 지급·충전 주문 변경이 롤백되고 결제는 처리 중·불명확으로 남는다. 재확인 작업이 PG를 다시 조회해 승인이면 한 번 지급한다 |
+| (2차) 환불 요청 커밋 뒤 PG 응답 유실 | 크레딧은 차감된 채 `REFUND_PENDING`. 재확인 작업이 완료 또는 거절을 확정한다 |
+| 낙찰 지급 중 실패 (#622) | 차감·지급·결과가 함께 롤백되고 다음 주기에 다시 종료한다 |
 | 충전 결제 결과를 모름 | 지급하지 않고 기다린다. 그동안 같은 충전 주문의 새 결제 준비는 `PAYMENT_UNDER_REVIEW` |
