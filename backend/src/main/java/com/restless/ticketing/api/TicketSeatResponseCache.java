@@ -12,11 +12,10 @@ import io.micrometer.core.instrument.binder.cache.CaffeineCacheMetrics;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.time.Clock;
 import java.time.Duration;
-import java.util.concurrent.TimeUnit;
 import java.util.zip.GZIPOutputStream;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -45,16 +44,22 @@ public class TicketSeatResponseCache {
     private final Ticker ticker;
     private final long ttlNanos;
 
-    public TicketSeatResponseCache(TicketSeatQueryService seats, JsonMapper json, Clock clock, MeterRegistry registry,
+    @Autowired
+    public TicketSeatResponseCache(TicketSeatQueryService seats, JsonMapper json, MeterRegistry registry,
             @Value("${restless.ticketing.seat-response-cache.enabled:true}") boolean enabled,
             @Value("${restless.ticketing.seat-response-cache.ttl:500ms}") Duration ttl) {
+        this(seats, json, registry, enabled, ttl, Ticker.systemTicker());
+    }
+
+    TicketSeatResponseCache(TicketSeatQueryService seats, JsonMapper json, MeterRegistry registry,
+                            boolean enabled, Duration ttl, Ticker ticker) {
         if (ttl.isNegative() || ttl.isZero() || ttl.compareTo(Duration.ofMillis(500)) > 0) {
             throw new IllegalArgumentException("restless.ticketing.seat-response-cache.ttl must be between 0 and 500ms");
         }
         this.seats = seats;
         this.json = json;
         this.enabled = enabled;
-        this.ticker = () -> TimeUnit.MILLISECONDS.toNanos(clock.millis());
+        this.ticker = ticker;
         this.ttlNanos = ttl.toNanos();
         this.responses = newCache(ttl, ticker);
         this.states = newCache(ttl, ticker);

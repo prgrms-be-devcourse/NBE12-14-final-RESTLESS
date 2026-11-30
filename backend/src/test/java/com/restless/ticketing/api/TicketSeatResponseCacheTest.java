@@ -161,7 +161,7 @@ class TicketSeatResponseCacheTest {
     @Test
     @DisplayName("유효 시간은 0보다 커야 한다")
     void rejectsNonPositiveTtl() {
-        assertThatThrownBy(() -> new TicketSeatResponseCache(seats, json, clock, new SimpleMeterRegistry(), true, Duration.ZERO))
+        assertThatThrownBy(() -> new TicketSeatResponseCache(seats, json, new SimpleMeterRegistry(), true, Duration.ZERO, () -> TimeUnit.MILLISECONDS.toNanos(clock.millis())))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -204,12 +204,32 @@ class TicketSeatResponseCacheTest {
     @Test
     @DisplayName("응답 캐시 유효 시간은 500ms를 넘길 수 없다")
     void rejectsTtlAbovePublicationLimit() {
-        assertThatThrownBy(() -> new TicketSeatResponseCache(seats, json, clock, new SimpleMeterRegistry(), true, Duration.ofMillis(501)))
+        assertThatThrownBy(() -> new TicketSeatResponseCache(seats, json, new SimpleMeterRegistry(), true, Duration.ofMillis(501), () -> TimeUnit.MILLISECONDS.toNanos(clock.millis())))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    @DisplayName("벽시계 역행과 무관하게 두 응답은 단조 경과 시간으로 만료된다")
+    void expirationUsesMonotonicElapsedTime() {
+        var elapsed = new java.util.concurrent.atomic.AtomicLong();
+        var cache = new TicketSeatResponseCache(seats, json, new SimpleMeterRegistry(), true, TTL, elapsed::get);
+        when(seats.getSeats(1L)).thenReturn(List.of(seat(10L, TicketSeatStatus.AVAILABLE)))
+                .thenThrow(new BusinessException(ErrorCode.NOT_FOUND));
+        when(seats.getSeatStates(1L)).thenReturn(List.of(new TicketSeatState(10L, TicketSeatStatus.AVAILABLE)))
+                .thenThrow(new BusinessException(ErrorCode.NOT_FOUND));
+        cache.get(1L);
+        cache.getStates(1L);
+        elapsed.addAndGet(TimeUnit.MILLISECONDS.toNanos(400));
+        clock.advance(Duration.ofMillis(-400));
+        elapsed.addAndGet(TimeUnit.MILLISECONDS.toNanos(200));
+        assertThatThrownBy(() -> cache.get(1L)).isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND);
+        assertThatThrownBy(() -> cache.getStates(1L)).isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND);
+    }
+
     private TicketSeatResponseCache cache() {
-        return new TicketSeatResponseCache(seats, json, clock, new SimpleMeterRegistry(), true, TTL);
+        return new TicketSeatResponseCache(seats, json, new SimpleMeterRegistry(), true, TTL, () -> TimeUnit.MILLISECONDS.toNanos(clock.millis()));
     }
 
     private static TicketSeatInfo seat(long id, TicketSeatStatus status) {
