@@ -78,11 +78,12 @@
 | POST | `/api/auth/refresh` | IP | 1분에 30회 |
 | POST | `/api/drops/{dropId}/queue/entries` | 로그인 사용자 ID | 10초에 5회 |
 | GET, HEAD | `/api/drops/{dropId}/queue/me` | 로그인 사용자 ID | 1초에 5회 |
+| POST | `/api/performances/{performanceId}/queue` | 로그인 사용자 ID + 회차 ID | 10초에 5회 |
 
 Spring MVC가 같은 상태 조회 handler에 연결하는 HEAD는 GET과 동일한 사용자 counter를 소모한다.
-첫 요청부터 고정 길이의 창을 센다. 규칙별로 분리하며 사용자 한도는 dropId와 무관하게 합산한다.
+첫 요청부터 고정 길이의 창을 센다. 드롭 진입과 티켓팅 진입은 독립 카운터다. 드롭 한도는 dropId와 무관하게 사용자별로 합산하고, 티켓팅 진입은 사용자와 회차별로 센다.
 IP는 `request.getRemoteAddr()` 기준이며 `X-Forwarded-For`를 사용하지 않는다.
-429로 거절된 상태 조회는 heartbeat를 갱신하지 않는다. 위 5개 외의 경로는 제한하지 않는다.
+429로 거절된 상태 조회는 heartbeat를 갱신하지 않는다. 위 경로 외에는 제한하지 않는다.
 `restless.ratelimit.enabled=false`면 제한을 끈다. perf 프로필과 일반 테스트에서는 끈다.
 
 ### 도메인별 동시 처리 상한
@@ -164,9 +165,8 @@ API를 찾을 때 쓰는 색인이다. 요청·응답·오류는 문서 열의 �
 | 경매 | GET | `/api/auctions/{auctionId}/stream` | 로그인 | 구현 | [auction.md](auction.md) |
 | 경매 | GET | `/api/me/bids` | 로그인 | 구현 | [auction.md](auction.md) |
 | 크레딧 | GET | `/api/me/wallet` | 로그인 | 구현 | [auction.md](auction.md) |
-| 크레딧 | POST | `/api/me/wallet/grants` | 로그인 | 구현 (prod 제외, 제거 예정) | [auction.md](auction.md) |
-| 크레딧 | GET | `/api/me/credit-charges` | 로그인 | 미구현 | [auction.md](auction.md#구매-내역과-환불-decided-미구현) |
-| 크레딧 | POST | `/api/me/credit-withdrawals` | ORGANIZER, ADMIN | 미구현 | [auction.md](auction.md#모의-출금-decided-미구현) |
+| 크레딧 | GET | `/api/me/credit-charges` | 로그인 | 구현 | [auction.md](auction.md#구매-내역과-환불) |
+| 크레딧 | POST | `/api/me/credit-withdrawals` | ORGANIZER, ADMIN | 구현 | [auction.md](auction.md#모의-출금) |
 | 알림 | GET | `/api/me/notifications` | 로그인 | 미구현 | [notification.md](notification.md) |
 | 알림 | GET | `/api/me/notifications/unread-count` | 로그인 | 미구현 | [notification.md](notification.md) |
 | 알림 | POST | `/api/me/notifications/{notificationId}/read` | 로그인 | 미구현 | [notification.md](notification.md) |

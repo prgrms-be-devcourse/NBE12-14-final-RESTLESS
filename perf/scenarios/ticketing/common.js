@@ -82,7 +82,7 @@ if (!Number.isSafeInteger(reloadCount) || reloadCount < 0 || reloadCount > 100) 
 const reloadInterval = positive('RELOAD_INTERVAL_SECONDS', 5);
 if (reloadCount && mode !== 'page') throw new Error('RELOAD_COUNT is supported for page');
 if (reloadCount && refreshCount) throw new Error('RELOAD_COUNT cannot be combined with REFRESH_COUNT');
-if (seatCheck === 'light' && (refreshCount || !['poll', 'page', 'mixed', 'queue'].includes(mode))) throw new Error('SEAT_CHECK=light is supported for simultaneous, page, mixed and queue without REFRESH_COUNT');
+if (seatCheck === 'light' && (refreshCount || !['poll', 'page', 'mixed', 'queue', 'checkout'].includes(mode))) throw new Error('SEAT_CHECK=light is supported for simultaneous, page, mixed, queue and checkout without REFRESH_COUNT');
 // 진입 방식은 화면 진입(page, mixed 조회자)에만 적용한다. 좌석 조회(poll)와 선점 시나리오는 항상 동시 출발한다.
 const entry = mode === 'page' || mode === 'mixed' ? (fixedEntry || __ENV.POLL_ENTRY || 'spread') : 'simultaneous';
 if (!['spread', 'simultaneous'].includes(entry)) throw new Error('POLL_ENTRY must be spread or simultaneous');
@@ -111,10 +111,14 @@ const options = {
         // 미리 만드는 VU. 초당 450명에 x5(2,250개)는 만드는 데만 약 7분 걸렸고 실제로는 최대 520개를 썼다(#582).
         // 한 사용자가 머무는 시간(기본 약 2초, F5 반복이면 횟수 x 간격 추가)만큼만 미리 만들고, 모자라면 maxVUs까지 는다.
         // checkout은 요청이 4~5개라 한 사용자가 더 오래 머문다(기본 4초로 둔다).
-        // queue는 차례를 기다리는 동안 VU를 쥐므로 기본 상한을 크게 둔다(대기 1만 명이면 VU 1만 개 근처까지 쓴다).
-        preAllocatedVUs: positive('ARRIVAL_PRE_VUS', Math.min(arrivalRate * ((mode === 'checkout' ? 4 : mode === 'queue' ? 10 : 2) + reloadCount * reloadInterval), 1000)),
+        // queue는 차례를 기다리는 동안 VU를 쥐므로 인원만큼 미리 만든다. 1,000개만 두면 실행 중에 늘리지 못해
+        // 1만 명 중 3,630명이 출발하지 못했다(11-30 서버 4대 측정). VU 준비는 #620 뒤 1만 개도 몇 초다.
+        preAllocatedVUs: positive('ARRIVAL_PRE_VUS', mode === 'queue' ? Math.min(participants, 20000)
+          : Math.min(arrivalRate * ((mode === 'checkout' ? 4 : 2) + reloadCount * reloadInterval), 1000)),
         maxVUs: positive('ARRIVAL_MAX_VUS', mode === 'queue' ? Math.min(arrivalRate * 120, 20000) : Math.min(arrivalRate * 20, 6000)),
-        gracefulStop: __ENV.GRACEFUL_STOP || '30s' }
+        // queue는 도착이 끝난 뒤에도 입장을 기다리는 사람이 남는다. 기본 30초면 입장에 50~100초 걸리는 실행이 잘리므로
+        // 대기 상한(QUEUE_MAX_WAIT_SECONDS)보다 1분 더 기다린다.
+        gracefulStop: __ENV.GRACEFUL_STOP || (mode === 'queue' ? `${Math.ceil(queueMaxWaitMs / 1000) + 60}s` : '30s') }
     : ['poll', 'page', 'mixed'].includes(mode)
     ? { executor: 'per-vu-iterations', vus: mode === 'mixed' ? totalUsers : vus, iterations: 1, maxDuration: __ENV.MAX_DURATION || '5m', gracefulStop: __ENV.GRACEFUL_STOP || '30s' }
     : { executor: 'shared-iterations', vus, iterations: participants, maxDuration: __ENV.MAX_DURATION || '5m', gracefulStop: __ENV.GRACEFUL_STOP || '30s' } },
@@ -324,7 +328,7 @@ function run(data) {
   if (mode === 'checkout') {
     return runCheckout(data, { base: userBase, users: activeUsers, runId, origin, headers, seatHeaders, encodingMatches, count, startOffset, arrival, arrivalRate, arrivalLag,
       pageEntry: checkoutPageEntry, pageEntryLatency, holdAttempts, holdCompleted, holdLatency, checkoutLatency, prepareLatency, journeyLatency,
-      checkoutCompleted, prepareCompleted });
+      checkoutCompleted, prepareCompleted, seatCheck });
   }
   return runHold(data, { base: userBase, performanceId, users: activeUsers, mode, participants, holdParticipants, entry, origin, mixedHold, hotSeats, runId, headers, holdAttempts, holdCompleted, replayCompleted, holdErrors, count, holdLatency, startOffset, arrival, arrivalRate, arrivalLag, arrivalIndex, holdOrdinal });
 }
