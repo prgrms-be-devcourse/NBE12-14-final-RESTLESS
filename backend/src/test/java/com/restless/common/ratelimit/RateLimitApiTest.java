@@ -103,16 +103,18 @@ class RateLimitApiTest {
     }
 
     @Test
-    void ticketEntryLimitIsPerUserAndIndependentOfDropEntry() throws Exception {
+    void ticketEntryLimitIsPerUserAndPerformanceAndIndependentOfDropEntry() throws Exception {
         start(Map.of());
         String ticket = "/api/performances/1/queue";
         String drop = "/api/drops/1/queue/entries";
         call(HttpMethod.POST, ticket, "1", "ip").andExpect(status().isOk());
-        call(HttpMethod.POST, "/api/performances/2/queue", "1", "ip").andExpect(status().isOk());
+        call(HttpMethod.POST, ticket, "1", "ip").andExpect(status().isOk());
         call(HttpMethod.POST, ticket, "1", "ip").andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.code").value("TOO_MANY_REQUESTS"))
                 .andExpect(header().string("Retry-After", "10"));
         call(HttpMethod.POST, ticket, "2", "ip").andExpect(status().isOk());
+        call(HttpMethod.POST, "/api/performances/2/queue", "1", "ip").andExpect(status().isOk());
+        call(HttpMethod.POST, "/api/performances/01/queue", "1", "ip").andExpect(status().isTooManyRequests());
         call(HttpMethod.POST, drop, "1", "ip").andExpect(status().isOk());
         context.getBean(MutableClock.class).advanceMillis(10_000);
         call(HttpMethod.POST, ticket, "1", "ip").andExpect(status().isOk());
