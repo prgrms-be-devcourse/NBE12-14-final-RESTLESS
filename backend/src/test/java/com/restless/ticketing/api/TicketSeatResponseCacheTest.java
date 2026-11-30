@@ -165,6 +165,49 @@ class TicketSeatResponseCacheTest {
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    @DisplayName("조회 중 비공개되어 로딩이 유효 시간보다 오래 걸리면 이전 좌석을 반환하지 않는다")
+    void discardsSlowLoadAndRechecksPublication() {
+        when(seats.getSeats(1L)).thenAnswer(invocation -> {
+            clock.advance(Duration.ofMillis(600));
+            return List.of(seat(10L, TicketSeatStatus.AVAILABLE));
+        }).thenThrow(new BusinessException(ErrorCode.NOT_FOUND));
+        assertThatThrownBy(() -> cache().get(1L)).isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND);
+        verify(seats, times(2)).getSeats(1L);
+    }
+
+    @Test
+    @DisplayName("상태 응답도 오래 걸린 로딩을 버리고 공개 상태를 다시 확인한다")
+    void discardsSlowStateLoadAndRechecksPublication() {
+        when(seats.getSeatStates(1L)).thenAnswer(invocation -> {
+            clock.advance(Duration.ofMillis(600));
+            return List.of(new TicketSeatState(10L, TicketSeatStatus.AVAILABLE));
+        }).thenThrow(new BusinessException(ErrorCode.NOT_FOUND));
+        assertThatThrownBy(() -> cache().getStates(1L)).isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND);
+        verify(seats, times(2)).getSeatStates(1L);
+    }
+
+    @Test
+    @DisplayName("느린 조회가 반복되면 오래된 응답을 반환하지 않고 재시도를 제한한다")
+    void boundsRetriesForRepeatedSlowLoads() {
+        when(seats.getSeats(1L)).thenAnswer(invocation -> {
+            clock.advance(TTL);
+            return List.of(seat(10L, TicketSeatStatus.AVAILABLE));
+        });
+        assertThatThrownBy(() -> cache().get(1L)).isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getErrorCode()).isEqualTo(ErrorCode.SERVER_BUSY);
+        verify(seats, times(3)).getSeats(1L);
+    }
+
+    @Test
+    @DisplayName("응답 캐시 유효 시간은 500ms를 넘길 수 없다")
+    void rejectsTtlAbovePublicationLimit() {
+        assertThatThrownBy(() -> new TicketSeatResponseCache(seats, json, clock, new SimpleMeterRegistry(), true, Duration.ofMillis(501)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     private TicketSeatResponseCache cache() {
         return new TicketSeatResponseCache(seats, json, clock, new SimpleMeterRegistry(), true, TTL);
     }
