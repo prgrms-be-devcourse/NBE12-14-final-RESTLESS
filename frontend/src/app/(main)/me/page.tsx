@@ -221,7 +221,7 @@ function Withdraw({ wallet, walletLoading, walletError }: { wallet: WalletView |
     } catch (ex) {
       const x = ex as ApiError;
       if (x.code === "MEMBER_HAS_ACTIVE_PARTICIPATION")
-        setErr({ server: "진행 중인 경매·충전·환불이 있어 탈퇴할 수 없어요. 거래를 마친 뒤 다시 시도해 주세요." });
+        setErr({ server: "진행 중인 경매, 크레딧 충전·환불, 주문(결제 대기, 확인 중)이나 끝나지 않은 팬미팅 참여가 있어 탈퇴할 수 없어요. 마친 뒤 다시 시도해 주세요." });
       else if (x.status === 409)
         setErr({ server: "진행 중인 거래가 있어 탈퇴할 수 없어요. 거래를 마친 뒤 다시 시도해 주세요." });
       else if (x.status === 401 || x.status === 400 || x.code === "INVALID_PASSWORD") setErr({ pw: "비밀번호가 맞지 않아요." });
