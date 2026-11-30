@@ -9,6 +9,7 @@ import com.jayway.jsonpath.JsonPath;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -206,6 +207,45 @@ class CreditWithdrawalApiTest extends CreditChargeTestSupport {
             assertThat(withdrawResult.getResponse().getStatus() == 201)
                     .isNotEqualTo(bidResult.getResponse().getStatus() == 201);
         }
+        f.assertInvariants();
+    }
+
+    @RepeatedTest(20)
+    void 서로_다른_회원의_동시_출금은_모두_성공한다() throws Exception {
+        int members = 4;
+        List<Long> users = new ArrayList<>();
+        for (int i = 0; i < members; i++) {
+            Long user = f.user("ORGANIZER");
+            f.credit(user, 5_000);
+            users.add(user);
+        }
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(members)) {
+            var results = users.stream()
+                    .map(u -> pool.submit(() -> { start.await(); return withdraw(u, "ORGANIZER", "3000", "each-own-key"); }))
+                    .toList();
+            start.countDown();
+            for (var result : results) {
+                MvcResult response = result.get(15, TimeUnit.SECONDS);
+                assertThat(response.getResponse().getStatus()).as(contentOf(response)).isEqualTo(201);
+            }
+        }
+        f.assertInvariants();
+    }
+
+    @RepeatedTest(20)
+    void 잔액을_모두_쓰는_같은_키_동시_요청도_한_번_차감하고_같은_결과를_준다() throws Exception {
+        Long user = f.user("ORGANIZER");
+        f.credit(user, 3_000);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> { start.await(); return withdraw(user, "ORGANIZER", "3000", "drain-key"); });
+            var b = pool.submit(() -> { start.await(); return withdraw(user, "ORGANIZER", "3000", "drain-key"); });
+            start.countDown();
+            assertThat(List.of(a.get(15, TimeUnit.SECONDS).getResponse().getStatus(),
+                    b.get(15, TimeUnit.SECONDS).getResponse().getStatus())).containsExactlyInAnyOrder(201, 200);
+        }
+        assertThat(balance(user)).isZero();
         f.assertInvariants();
     }
 }

@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Collection;
+import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -116,7 +117,7 @@ public class CreditWalletService {
     }
 
     /** 지갑 ID를 먼저 확인해 모든 변경 경로가 PK 기준으로 잠그도록 한다. */
-    java.util.Optional<CreditWallet> lockWallet(Long userId) {
+    private Optional<CreditWallet> lockWallet(Long userId) {
         var ids = wallets.findIdsByUserIdIn(Set.of(userId));
         if (!ids.isEmpty()) {
             return wallets.findByIdForUpdate(ids.get(0));

@@ -2,7 +2,6 @@ package com.restless.credit.application;
 
 import com.restless.common.error.BusinessException;
 import com.restless.common.error.ErrorCode;
-import com.restless.credit.domain.CreditWallet;
 import com.restless.credit.domain.CreditWithdrawal;
 import com.restless.credit.infrastructure.CreditWithdrawalRepository;
 import java.time.Clock;
@@ -44,7 +43,7 @@ public class CreditWithdrawalService {
         }
 
         try {
-            return transaction.execute(status -> createLocked(userId, amount, requestKey));
+            return transaction.execute(status -> withdraw(userId, amount, requestKey));
         } catch (DataIntegrityViolationException e) {
             if (!String.valueOf(e.getMostSpecificCause().getMessage()).contains(REQUEST_KEY_UNIQUE)) throw e;
             CreditWithdrawal withdrawal = withdrawals.findByUserIdAndRequestKey(userId, requestKey)
@@ -53,15 +52,11 @@ public class CreditWithdrawalService {
         }
     }
 
-    private WithdrawalResult createLocked(Long userId, long amount, String requestKey) {
-        CreditWallet wallet = wallets.lockWallet(userId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.CREDIT_INSUFFICIENT));
-
-        // 잠금 대기 중 같은 키가 커밋됐을 수 있으므로 current read로 최신 출금을 확인한다.
-        Optional<CreditWithdrawal> concurrent = withdrawals.findByUserIdAndRequestKeyForUpdate(userId, requestKey);
-        if (concurrent.isPresent()) return replay(concurrent.get(), amount, wallet.availableAmount());
-        if (wallet.availableAmount() < amount) throw new BusinessException(ErrorCode.CREDIT_INSUFFICIENT);
-
+    /**
+     * 출금 행을 먼저 저장해 같은 키를 UNIQUE로 줄 세운 뒤 지갑을 잠근다. 잔액이 부족하면 출금 행까지 롤백된다.
+     * 없는 키를 FOR UPDATE로 찾으면 빈 구간이 잠겨 다른 회원의 출금과 교착되므로 쓰지 않는다.
+     */
+    private WithdrawalResult withdraw(Long userId, long amount, String requestKey) {
         Instant now = clock.instant();
         CreditWithdrawal withdrawal = withdrawals.saveAndFlush(
                 CreditWithdrawal.requested(userId, amount, requestKey, now));
