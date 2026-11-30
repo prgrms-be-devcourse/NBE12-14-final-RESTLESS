@@ -52,7 +52,8 @@
   padding: 14px;
   border: 1px solid var(--ux-line);
   border-radius: 16px;
-  background: var(--ux-surface);
+  /* 카드 색은 반투명이라 바탕색을 깔아 뒤 내용이 비치지 않게 한다 */
+  background: linear-gradient(var(--ux-surface), var(--ux-surface)), var(--ux-page);
   box-shadow: 0 18px 48px var(--ux-shadow-strong);
 }
 .notification-recent-head {
@@ -72,10 +73,13 @@
   color: var(--ux-ink);
   text-decoration: none;
 }
-.notification-recent-item span,
-.notification-recent-item small {
+.u040-head .notification-recent .notification-recent-item span,
+.u040-head .notification-recent .notification-recent-item small {
   color: var(--ux-ink-3);
   font-size: 12px;
+  font-family: inherit;
+  font-weight: 500;
+  letter-spacing: normal;
 }
 .notification-recent-item.is-read b {
   font-weight: 550;
@@ -85,6 +89,13 @@
   margin: 12px 0 4px;
 }
 @media (max-width: 760px) {
+  /* 좁은 화면에서는 단추가 아니라 머리말 오른쪽 끝에 맞춰 잘리지 않게 한다 */
+  .u040-head-r {
+    position: relative;
+  }
+  .notification-bell-wrap {
+    position: static;
+  }
   .notification-bell span {
     display: none;
   }

@@ -5,9 +5,13 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { dateOnly } from "@/lib/format";
+import { dateTime } from "@/lib/format";
 import type { NotificationItem, NotificationPage } from "@/lib/types";
 import "./NotificationBell.css";
+
+const POLL_MS = 60_000;
+/** 알림을 읽은 화면이 보내는 신호 */
+export const NOTIFICATIONS_CHANGED = "fanq:notifications-changed";
 
 export default function NotificationBell() {
   const pathname = usePathname();
@@ -17,47 +21,83 @@ export default function NotificationBell() {
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const lastFetch = useRef<number | null>(null);
-  const auctionDetail = /^\/auctions\/[^/]+$/.test(pathname);
+  const wrap = useRef<HTMLDivElement>(null);
+  // 다음 조회 시각. 화면을 옮겨 다녀도 첫 무작위 대기를 다시 뽑지 않는다.
+  const nextPollAt = useRef<number | null>(null);
+  const auctionDetail = /^\/auctions\/detail\/?$/.test(pathname);
   const signedIn = ready && !!profile;
 
   useEffect(() => {
-    if (!signedIn) {
-      setUnread(0);
-      setOpen(false);
-      setItems([]);
-      lastFetch.current = null;
-      return;
-    }
-    if (auctionDetail) return;
-    let initialDelayElapsed = false;
-    let interval: number | undefined;
-    const poll = () => {
-      if (document.visibilityState !== "visible") return;
-      const now = Date.now();
-      if (lastFetch.current !== null && now - lastFetch.current < 60_000) return;
-      lastFetch.current = now;
+    if (signedIn) return;
+    setUnread(0);
+    setOpen(false);
+    setItems([]);
+    nextPollAt.current = null;
+  }, [signedIn]);
+
+  // 60초마다 안 읽은 개수를 조회한다. 탭이 보일 때만, 경매 상세에서는 멈춘다 (알림 정책 4절).
+  useEffect(() => {
+    if (!signedIn || auctionDetail) return;
+    let alive = true;
+    let timer: number | undefined;
+    nextPollAt.current ??= Date.now() + Math.floor(Math.random() * POLL_MS);
+    const load = () => {
+      nextPollAt.current = Date.now() + POLL_MS;
       api<{ unreadCount: number }>("/api/me/notifications/unread-count")
-        .then((response) => setUnread(response.unreadCount))
+        .then((response) => { if (alive) setUnread(response.unreadCount); })
         .catch(() => {});
     };
-    const onVisibility = () => {
-      if (initialDelayElapsed && document.visibilityState === "visible") poll();
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState !== "visible") return;
+      timer = window.setTimeout(() => {
+        if (Date.now() >= (nextPollAt.current ?? 0)) load();
+        schedule();
+      }, Math.max(0, (nextPollAt.current ?? 0) - Date.now()));
     };
-    const initial = window.setTimeout(() => {
-      initialDelayElapsed = true;
-      poll();
-      interval = window.setInterval(poll, 60_000);
-    }, lastFetch.current === null
-      ? Math.floor(Math.random() * 60_000)
-      : Math.max(0, 60_000 - (Date.now() - lastFetch.current)));
-    document.addEventListener("visibilitychange", onVisibility);
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
     return () => {
-      window.clearTimeout(initial);
-      if (interval !== undefined) window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibility);
+      alive = false;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
     };
-  }, [signedIn, auctionDetail, pathname]);
+  }, [signedIn, auctionDetail]);
+
+  // 읽음 처리 직후에는 바로 한 번 센다. 알림을 눌러 경매 상세로 옮긴 뒤에도 받는다.
+  useEffect(() => {
+    if (!signedIn) return;
+    let alive = true;
+    const onChanged = () => {
+      nextPollAt.current = Date.now() + POLL_MS;
+      api<{ unreadCount: number }>("/api/me/notifications/unread-count")
+        .then((response) => { if (alive) setUnread(response.unreadCount); })
+        .catch(() => {});
+    };
+    window.addEventListener(NOTIFICATIONS_CHANGED, onChanged);
+    return () => {
+      alive = false;
+      window.removeEventListener(NOTIFICATIONS_CHANGED, onChanged);
+    };
+  }, [signedIn]);
+
+  useEffect(() => setOpen(false), [pathname]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (!wrap.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
 
   const openRecent = async () => {
     const next = !open;
@@ -77,7 +117,7 @@ export default function NotificationBell() {
 
   if (!signedIn) return null;
   return (
-    <div className="notification-bell-wrap">
+    <div className="notification-bell-wrap" ref={wrap}>
       <button type="button" className="notification-bell" aria-label={`알림${unread ? ` ${unread}개 안 읽음` : ""}`}
         aria-expanded={open} onClick={openRecent}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
@@ -91,7 +131,7 @@ export default function NotificationBell() {
             <p className="fq-muted">새 알림이 없어요.</p> : items.map((item) => (
               <Link className={`notification-recent-item${item.read ? " is-read" : ""}`} key={item.notificationId}
                 href="/me/notifications" onClick={() => setOpen(false)}>
-                <b>{item.title}</b><span>{item.body}</span><small>{dateOnly(item.occurredAt)}</small>
+                <b>{item.title}</b><span>{item.body}</span><small>{dateTime(item.occurredAt)}</small>
               </Link>
             ))}
         </div>

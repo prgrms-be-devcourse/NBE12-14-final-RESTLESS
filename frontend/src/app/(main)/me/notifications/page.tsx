@@ -1,12 +1,13 @@
 "use client";
 
 import LineArt from "@/components/LineArt";
+import { NOTIFICATIONS_CHANGED } from "@/components/NotificationBell";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { dateOnly } from "@/lib/format";
+import { dateTime } from "@/lib/format";
 import { useLoad } from "@/lib/hooks";
 import type { NotificationItem, NotificationPage } from "@/lib/types";
 import "./notifications.css";
@@ -26,22 +27,21 @@ function NotificationsInner() {
   const result = useLoad(() => api<NotificationPage>(`/api/me/notifications?page=${page}&size=20`), [page]);
 
   const targetHref = (item: NotificationItem) => item.targetType === "AUCTION"
-    ? `/auctions/${item.targetId}` : "/me/credits/history";
-  const openItem = async (item: NotificationItem) => {
-    setActionError(null);
-    try {
-      await api(`/api/me/notifications/${item.notificationId}/read`, { method: "POST" });
-      await result.reload();
-    } catch (reason) {
-      setActionError((reason as ApiError).message || "읽음 처리에 실패했어요.");
-    } finally {
-      router.push(targetHref(item));
+    ? `/auctions/detail?id=${item.targetId}` : "/me/credits/history";
+  const openItem = (item: NotificationItem) => {
+    // 읽음 처리에 실패해도 이동은 한다.
+    if (!item.read) {
+      api(`/api/me/notifications/${item.notificationId}/read`, { method: "POST" })
+        .then(() => window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED)))
+        .catch(() => {});
     }
+    router.push(targetHref(item));
   };
   const readAll = async () => {
     setActionError(null);
     try {
       await api("/api/me/notifications/read-all", { method: "POST" });
+      window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED));
       await result.reload();
     } catch (reason) {
       setActionError((reason as ApiError).message || "모두 읽음 처리에 실패했어요.");
@@ -62,9 +62,9 @@ function NotificationsInner() {
               <ul className="fq-list">
                 {(data?.items ?? []).map((item) => (
                   <li key={item.notificationId} className="fq-list-link">
-                    <button type="button" className={`notification-list-item${item.read ? " is-read" : ""}`} onClick={() => void openItem(item)}>
+                    <button type="button" className={`notification-list-item${item.read ? " is-read" : ""}`} onClick={() => openItem(item)}>
                       <span className="fq-dot" aria-hidden="true" />
-                      <span className="notification-list-copy"><b>{item.title}</b><small>{item.body}</small><small className="fq-muted">{dateOnly(item.occurredAt)}</small></span>
+                      <span className="notification-list-copy"><b>{item.title}</b><small>{item.body}</small><small className="fq-muted">{dateTime(item.occurredAt)}</small></span>
                       {!item.read ? <span className="fq-chip is-live">새 알림</span> : null}
                     </button>
                   </li>
