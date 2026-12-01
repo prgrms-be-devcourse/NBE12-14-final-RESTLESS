@@ -1,0 +1,341 @@
+package com.restless.fanmeeting;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.reset;
+
+import com.restless.fanmeeting.application.FanMeetingExpiryWorker;
+import com.restless.payment.application.payable.ApprovalDecision;
+import com.restless.payment.application.payable.ApprovedPayment;
+import com.restless.payment.application.payable.PaymentAttemptContext;
+import com.restless.payment.application.payable.RefundContext;
+import com.restless.payment.domain.PaymentRefundKind;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Map;
+import java.util.List;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import com.restless.notification.application.NotificationWriter;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.jdbc.core.ConnectionCallback;
+
+class FanMeetingNotificationTest extends FanMeetingPromotionSupport {
+    @Autowired FanMeetingExpiryWorker expiryWorker;
+    @Autowired MeterRegistry meters;
+    @MockitoSpyBean NotificationWriter writer;
+
+    @BeforeEach
+    void resetWriter() {
+        reset(writer);
+    }
+
+    @AfterEach
+    void resetClock() {
+        reset(writer);
+        clock.fixed = null;
+    }
+
+    @Test
+    void 추첨_당첨_알림은_받는_사람_종류_대상_사건시각과_KST_기한을_저장한다() throws Exception {
+        WinnerOrder order = winnerOrder();
+        Long userId = userIdOf(order.bearer());
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(count(userId, "FANMEETING_WON")).isEqualTo(1));
+
+        Map<String, Object> row = notification(userId, "FANMEETING_WON");
+        assertThat(row.get("event_key")).isEqualTo("FANMEETING_WON:" + order.orderId());
+        assertThat(row.get("target_type")).isEqualTo("FAN_MEETING");
+        assertThat(((Number) row.get("target_id")).longValue()).isEqualTo(order.eventId());
+        assertThat(((LocalDateTime) row.get("occurred_at")).toInstant(ZoneOffset.UTC))
+                .isEqualTo(issuedAt(order.orderId()));
+        String deadline = DateTimeFormatter.ofPattern("M월 d일 HH:mm")
+                .withZone(ZoneId.of("Asia/Seoul")).format(deadline(order.orderId()));
+        assertThat(row.get("body").toString()).contains("연말 팬미팅", deadline);
+        assertThat(row.get("body").toString()).hasSizeLessThanOrEqualTo(500);
+        assertThat(row.get("title").toString()).hasSizeLessThanOrEqualTo(150);
+    }
+
+    @Test
+    void 승격_알림은_예비_회원에게_한_번_저장한다() throws Exception {
+        Long eventId = drawnEvent(1, 1, 2);
+        vacate(winnerOrderIds(eventId).getFirst());
+        Long promotedUser = reserveUserId(eventId, 1);
+        promotionWorker.promoteDue();
+        Long promotedOrder = ((Number) promotedOrders(eventId).getFirst().get("order_id")).longValue();
+
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(count(promotedUser, "FANMEETING_PROMOTED")).isEqualTo(1));
+        Map<String, Object> row = notification(promotedUser, "FANMEETING_PROMOTED");
+        assertThat(row.get("event_key")).isEqualTo("FANMEETING_PROMOTED:" + promotedOrder);
+        assertThat(row.get("target_type")).isEqualTo("FAN_MEETING");
+        assertThat(((Number) row.get("target_id")).longValue()).isEqualTo(eventId);
+        assertThat(((LocalDateTime) row.get("occurred_at")).toInstant(ZoneOffset.UTC)).isEqualTo(NOON);
+        assertThat(row.get("body").toString()).contains("연말 팬미팅", "13:00");
+    }
+
+    @Test
+    void 만료_작업은_만료_알림을_내고_결제_시도_최종_실패도_만료를_알린다() throws Exception {
+        WinnerOrder workerExpired = winnerOrder();
+        setDeadline(workerExpired.orderId(), Instant.now().minusSeconds(1));
+        expiryWorker.expireDue();
+        Long workerUser = userIdOf(workerExpired.bearer());
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(count(workerUser, "FANMEETING_EXPIRED")).isEqualTo(1));
+
+        WinnerOrder failedExpired = winnerOrder();
+        Long attempt = startApproval(failedExpired.orderId());
+        setDeadline(failedExpired.orderId(), Instant.now().minusSeconds(1));
+        inTx(() -> {
+            handler().onFailed(failedExpired.orderId(), new PaymentAttemptContext(attempt, Instant.now()));
+            return null;
+        });
+        Long failedUser = userIdOf(failedExpired.bearer());
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(count(failedUser, "FANMEETING_EXPIRED")).isEqualTo(1));
+        assertThat(notification(failedUser, "FANMEETING_EXPIRED").get("event_key"))
+                .isEqualTo("FANMEETING_EXPIRED:" + failedExpired.orderId());
+    }
+
+    @Test
+    void 확인_중_승인_실패와_자동_환불을_결과에_따라_각각_한_번_알린다() throws Exception {
+        WinnerOrder confirmed = winnerOrder();
+        Long confirmedAttempt = startReview(confirmed.orderId());
+        Instant approvedAt = Instant.now();
+        inTx(() -> handler().onApproved(confirmed.orderId(), approved(confirmedAttempt, approvedAt)));
+        Long confirmedUser = userIdOf(confirmed.bearer());
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(count(confirmedUser, "FANMEETING_PAYMENT_CONFIRMED")).isEqualTo(1));
+        assertResultNotification(confirmedUser, "FANMEETING_PAYMENT_CONFIRMED", confirmed,
+                approvedAt, "FANMEETING_PAYMENT_CONFIRMED:" + confirmedAttempt);
+
+        WinnerOrder failed = winnerOrder();
+        Long failedAttempt = startReview(failed.orderId());
+        inTx(() -> {
+            handler().onFailed(failed.orderId(), new PaymentAttemptContext(failedAttempt, Instant.now()));
+            return null;
+        });
+        Instant failedAt = jdbc.queryForObject("SELECT updated_at FROM fan_meeting_orders WHERE order_id = ?",
+                LocalDateTime.class, failed.orderId()).toInstant(ZoneOffset.UTC);
+        Long failedUser = userIdOf(failed.bearer());
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(count(failedUser, "FANMEETING_PAYMENT_FAILED")).isEqualTo(1));
+        assertResultNotification(failedUser, "FANMEETING_PAYMENT_FAILED", failed, failedAt,
+                "FANMEETING_PAYMENT_FAILED:" + failedAttempt);
+
+        WinnerOrder refunded = winnerOrder();
+        Long refundAttempt = startApproval(refunded.orderId());
+        inTx(() -> {
+            ApprovalDecision decision = handler().onApproved(refunded.orderId(), new ApprovedPayment(refundAttempt,
+                    "pg-" + refundAttempt, "pk-" + refundAttempt, 49_999L, Instant.now(), Instant.now()));
+            assertThat(decision.rejected()).isTrue();
+            return null;
+        });
+        inTx(() -> {
+            handler().onRefunded(refunded.orderId(), new RefundContext(refundAttempt, PaymentRefundKind.COMPENSATION));
+            handler().onRefunded(refunded.orderId(), new RefundContext(refundAttempt, PaymentRefundKind.COMPENSATION));
+            return null;
+        });
+        Long refundedUser = userIdOf(refunded.bearer());
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(count(refundedUser, "FANMEETING_REFUNDED")).isEqualTo(1));
+        Instant refundedAt = jdbc.queryForObject("SELECT updated_at FROM fan_meeting_orders WHERE order_id = ?",
+                LocalDateTime.class, refunded.orderId()).toInstant(ZoneOffset.UTC);
+        assertResultNotification(refundedUser, "FANMEETING_REFUNDED", refunded, refundedAt,
+                "FANMEETING_REFUNDED:" + refunded.orderId());
+        assertThat(count(refundedUser, "FANMEETING_REFUNDED")).isEqualTo(1);
+    }
+
+    @Test
+    void 즉시_승인과_즉시_실패와_포기와_refuse와_롤백은_알리지_않는다() throws Exception {
+        WinnerOrder immediate = winnerOrder();
+        Long approvedAttempt = startApproval(immediate.orderId());
+        inTx(() -> handler().onApproved(immediate.orderId(), approved(approvedAttempt, Instant.now())));
+        Long immediateUser = userIdOf(immediate.bearer());
+        assertThat(count(immediateUser, "FANMEETING_PAYMENT_CONFIRMED")).isZero();
+
+        WinnerOrder immediateFailure = winnerOrder();
+        Long failedAttempt = startApproval(immediateFailure.orderId());
+        inTx(() -> {
+            handler().onFailed(immediateFailure.orderId(), new PaymentAttemptContext(failedAttempt, Instant.now()));
+            return null;
+        });
+        assertThat(count(userIdOf(immediateFailure.bearer()), "FANMEETING_PAYMENT_FAILED")).isZero();
+
+        WinnerOrder declined = winnerOrder();
+        decline(declined.bearer(), declined.eventId(), declined.orderId());
+        assertThat(count(userIdOf(declined.bearer()), "FANMEETING_EXPIRED")).isZero();
+
+        WinnerOrder refused = winnerOrder();
+        Long rejectedAttempt = startApproval(refused.orderId());
+        inTx(() -> {
+            handler().onApproved(refused.orderId(), new ApprovedPayment(rejectedAttempt, "pg-" + rejectedAttempt,
+                    "pk-" + rejectedAttempt, 49_999L, Instant.now(), Instant.now()));
+            handler().onRefunded(refused.orderId(), new RefundContext(FAKE_PAYMENT_IDS.incrementAndGet(),
+                    PaymentRefundKind.COMPENSATION));
+            return null;
+        });
+        Long refusedUser = userIdOf(refused.bearer());
+        assertThat(count(refusedUser, "FANMEETING_REFUNDED")).isZero();
+
+        WinnerOrder rollback = winnerOrder();
+        Long rollbackAttempt = startReview(rollback.orderId());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> inTx(() -> {
+            handler().onApproved(rollback.orderId(), approved(rollbackAttempt, Instant.now()));
+            throw new IllegalStateException("rollback");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(orderStatus(rollback.orderId())).isEqualTo("PAYMENT_REVIEW");
+        assertThat(count(userIdOf(rollback.bearer()), "FANMEETING_PAYMENT_CONFIRMED")).isZero();
+    }
+
+    @Test
+    void 누락_쿼리는_팬미팅_네_종류를_찾고_알림이_있으면_누락으로_세지_않는다() throws Exception {
+        WinnerOrder won = winnerOrder();
+        Long wonUser = userIdOf(won.bearer());
+        Long promotedEvent = drawnEvent(1, 1, 2);
+        vacate(winnerOrderIds(promotedEvent).getFirst());
+        Long promotedUser = reserveUserId(promotedEvent, 1);
+        promotionWorker.promoteDue();
+        Long promotedOrder = ((Number) promotedOrders(promotedEvent).getFirst().get("order_id")).longValue();
+
+        clock.fixed = null;
+        WinnerOrder expired = winnerOrder();
+        setDeadline(expired.orderId(), Instant.now().minusSeconds(1));
+        expiryWorker.expireDue();
+        Long expiredUser = userIdOf(expired.bearer());
+
+        clock.fixed = null;
+        WinnerOrder refunded = winnerOrder();
+        Long refundAttempt = startApproval(refunded.orderId());
+        inTx(() -> {
+            handler().onApproved(refunded.orderId(), new ApprovedPayment(refundAttempt,
+                    "pg-" + refundAttempt, "pk-" + refundAttempt, 49_999L, Instant.now(), Instant.now()));
+            return null;
+        });
+        inTx(() -> {
+            handler().onRefunded(refunded.orderId(), new RefundContext(refundAttempt, PaymentRefundKind.COMPENSATION));
+            return null;
+        });
+        Long refundedUser = userIdOf(refunded.bearer());
+
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            assertThat(count(wonUser, "FANMEETING_WON")).isEqualTo(1);
+            assertThat(count(promotedUser, "FANMEETING_PROMOTED")).isEqualTo(1);
+            assertThat(count(expiredUser, "FANMEETING_EXPIRED")).isEqualTo(1);
+            assertThat(count(refundedUser, "FANMEETING_REFUNDED")).isEqualTo(1);
+        });
+
+        String[] keys = {"FANMEETING_WON:" + won.orderId(), "FANMEETING_PROMOTED:" + promotedOrder,
+                "FANMEETING_EXPIRED:" + expired.orderId(), "FANMEETING_REFUNDED:" + refunded.orderId()};
+        for (Long orderId : List.of(won.orderId(), promotedOrder, expired.orderId(), refunded.orderId())) {
+            jdbc.update("UPDATE fan_meeting_orders SET issued_at = UTC_TIMESTAMP(6) + INTERVAL 2 DAY, "
+                    + "updated_at = UTC_TIMESTAMP(6) + INTERVAL 2 DAY WHERE order_id = ?", orderId);
+        }
+        assertThat(fanMeetingMissingTypes()).isEmpty();
+        for (int i = 0; i < keys.length; i++) {
+            jdbc.update("DELETE FROM notifications WHERE user_id=? AND event_key=?",
+                    List.of(wonUser, promotedUser, expiredUser, refundedUser).get(i), keys[i]);
+        }
+        assertThat(fanMeetingMissingTypes()).containsExactlyInAnyOrder("FANMEETING_WON", "FANMEETING_PROMOTED",
+                "FANMEETING_EXPIRED", "FANMEETING_REFUNDED");
+    }
+
+    @Test
+    void 알림_저장_실패는_추첨_승격_만료와_결제_결과를_롤백하지_않는다() throws Exception {
+        double failures = meters.counter("notification.failure", "stage", "save").count();
+        doThrow(new IllegalStateException("simulated fan meeting notification save failure"))
+                .when(writer).save(argThat(request -> request.type().startsWith("FANMEETING_")));
+
+        Long eventId = closedEventWithApplicants(1, 1, 2);
+        drawWorker.drawDue();
+        Long winnerOrder = winnerOrderIds(eventId).getFirst();
+        assertThat(orderStatus(winnerOrder)).isEqualTo("PENDING_PAYMENT");
+
+        clock.fixed = NOON;
+        vacate(winnerOrder);
+        promotionWorker.promoteDue();
+        Long promotedOrder = ((Number) promotedOrders(eventId).getFirst().get("order_id")).longValue();
+        assertThat(orderStatus(promotedOrder)).isEqualTo("PENDING_PAYMENT");
+        setDeadline(promotedOrder, NOON.minusSeconds(1));
+        expiryWorker.expireDue();
+        assertThat(orderStatus(promotedOrder)).isEqualTo("EXPIRED");
+
+        clock.fixed = null;
+        WinnerOrder payment = winnerOrder();
+        Long attempt = startReview(payment.orderId());
+        inTx(() -> handler().onApproved(payment.orderId(), approved(attempt, Instant.now())));
+        assertThat(orderStatus(payment.orderId())).isEqualTo("PAID");
+
+        org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(meters.counter("notification.failure", "stage", "save").count())
+                        .isGreaterThanOrEqualTo(failures + 4));
+        assertThat(jdbc.queryForObject("SELECT status FROM fan_meeting_draw_runs WHERE event_id = ?",
+                String.class, eventId)).isEqualTo("COMPLETED");
+        assertThat(reserveStatuses(eventId)).containsExactly("EXPIRED");
+        assertThat(orderStatus(promotedOrder)).isEqualTo("EXPIRED");
+        assertThat(orderStatus(payment.orderId())).isEqualTo("PAID");
+    }
+
+    private Long startReview(Long orderId) {
+        Long attempt = startApproval(orderId);
+        Instant startedAt = Instant.now();
+        inTx(() -> {
+            handler().onUnknown(orderId, new PaymentAttemptContext(attempt, startedAt));
+            return null;
+        });
+        return attempt;
+    }
+
+    private void assertResultNotification(Long userId, String type, WinnerOrder order, Instant occurredAt, String key) {
+        Map<String, Object> row = notification(userId, type);
+        assertThat(row.get("event_key")).isEqualTo(key);
+        assertThat(row.get("target_type")).isEqualTo("FAN_MEETING");
+        assertThat(((Number) row.get("target_id")).longValue()).isEqualTo(order.eventId());
+        if (occurredAt != null) {
+            assertThat(((LocalDateTime) row.get("occurred_at")).toInstant(ZoneOffset.UTC))
+                    .isEqualTo(occurredAt.truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        }
+    }
+
+    private int count(Long userId, String type) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM notifications WHERE user_id=? AND type=?", Integer.class,
+                userId, type);
+    }
+
+    private Map<String, Object> notification(Long userId, String type) {
+        return jdbc.queryForMap("SELECT * FROM notifications WHERE user_id=? AND type=?", userId, type);
+    }
+
+    private List<String> fanMeetingMissingTypes() throws Exception {
+        String sql;
+        try (var input = getClass().getResourceAsStream("/harness/notification-missing-events.sql")) {
+            sql = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        return jdbc.execute((ConnectionCallback<List<String>>) connection -> {
+            try (var statement = connection.createStatement()) {
+                statement.execute("SET @notification_enabled_at = UTC_TIMESTAMP(6) + INTERVAL 1 DAY");
+                try (ResultSet rows = statement.executeQuery(sql)) {
+                    List<String> types = new ArrayList<>();
+                    while (rows.next()) {
+                        String type = rows.getString(1);
+                        if (type.startsWith("FANMEETING_")) types.add(type);
+                    }
+                    return types;
+                }
+            } catch (SQLException e) {
+                throw e;
+            }
+        });
+    }
+}
