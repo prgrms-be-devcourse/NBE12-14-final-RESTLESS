@@ -8,7 +8,8 @@ import LoadError from "@/components/LoadError";
 import PastToggle from "@/components/PastToggle";
 import Tabs from "@/components/Tabs";
 import { api } from "@/lib/api";
-import { useLoad } from "@/lib/hooks";
+import { useLoad, useNow } from "@/lib/hooks";
+import { nextBoundary, useRefreshAt } from "@/lib/schedule";
 import type { FanMeetingPage, FanMeetingStatus } from "@/lib/types";
 import LotteryShow from "@/components/lottery/LotteryShow";
 import { IntroGate } from "@/lib/intro";
@@ -21,7 +22,11 @@ export default function FanMeetingsPage() {
   const [f, setF] = useState<F>("ALL");
   const [showPast, setShowPast] = useState(false);
   // 서버가 등록 순서의 역순(최신순)으로 준다. 화면에서는 순서를 바꾸지 않고, 취소된 행사만 뺀다
-  const { data, error } = useLoad(() => api<FanMeetingPage>("/api/fan-meetings?size=100").then((r) => r.items.filter((m) => m.status !== "CANCELLED")));
+  const load = () => api<FanMeetingPage>("/api/fan-meetings?size=100").then((r) => r.items.filter((m) => m.status !== "CANCELLED"));
+  const { data, error, setData } = useLoad(load);
+  // 응모 시작이나 마감 시각이 지나면 서버가 바꾼 상태를 다시 읽는다. 게릴라 오픈은 시각을 모르니 제외된다
+  const now = useNow(5_000);
+  useRefreshAt(nextBoundary((data ?? []).map((m) => (m.status === "SCHEDULED" ? m.entryOpensAt : m.status === "OPEN" ? m.entryClosesAt : null)), now), () => load().then(setData));
   const all = data ?? [];
   const isPast = (s: FanMeetingStatus) => ENDED.includes(s);
   // 지난 팬미팅은 전체 탭에서만, 체크했을 때 같은 최신순 자리에 어둡게 섞여 보인다
