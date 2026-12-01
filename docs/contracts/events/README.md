@@ -26,7 +26,7 @@
 | `CreditRefundResultEvent(userId, chargeId, attempt, amount, completed, occurredAt)` | 환불 완료·거절 확정 트랜잭션 | 크레딧 알림 리스너 |
 | `FanMeetingOrderResultEvent(result, eventId, orderId, userId, paymentId, occurredAt)` (#683) | 팬미팅 주문 만료·확인 중 결제의 확정·실패·환불 완료 트랜잭션. `result`는 `EXPIRED`, `PAYMENT_CONFIRMED`, `PAYMENT_FAILED`, `REFUNDED` | 팬미팅 알림 리스너 |
 
-티켓팅 (#684 진행 중):
+티켓팅 (#684):
 
 | 이벤트 | 발행 | 받는 쪽 |
 |---|---|---|

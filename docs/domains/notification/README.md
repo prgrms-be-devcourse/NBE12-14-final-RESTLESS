@@ -1,6 +1,6 @@
 # 알림
 
-> 관련 코드: `backend/src/main/java/com/restless/notification/`, `AuctionNotificationListener`, `CreditRefundNotificationListener`, `FanMeetingNotificationListener`, `FanMeetingNotificationAdapter`, `frontend/src/components/NotificationBell.tsx`, `frontend/src/app/(main)/me/notifications/`
+> 관련 코드: `backend/src/main/java/com/restless/notification/`, `AuctionNotificationListener`, `CreditRefundNotificationListener`, `FanMeetingNotificationListener`, `FanMeetingNotificationAdapter`, `TicketNotificationListener`, `frontend/src/components/NotificationBell.tsx`, `frontend/src/app/(main)/me/notifications/`
 >
 > 상태: 구현 (2026-11-30, #626)
 
@@ -14,7 +14,7 @@
 |---|---|
 | 경매, 크레딧 | 구현 (#626) |
 | 팬미팅 | 구현 (#683) |
-| 티켓팅 | 진행 중 (#684) |
+| 티켓팅 | 구현 (#684) |
 | 드롭 | 예정 (#685) |
 
 회원이 화면에서 바로 본 결과(결제 완료, 포기)는 알리지 않는다. 환불은 돈이 오간 기록이라 본인이 신청해 바로 끝나도 알린다. 결제가 "확인 중"이었다가 나중에 확정·실패한 경우는 알린다. 이메일, 푸시, 알림용 SSE, 관심 경매의 시작·마감, 응모 탈락, 기한 임박 알림은 범위 밖이다.
@@ -137,6 +137,8 @@
 | 저장이 실패해도 입찰·종료·환불은 성공 | `AuctionNotificationFailureTest`, `CreditRefundNotificationEventTest` |
 | 묶기, 순서 뒤바뀜, 같은 회원·여러 회원 동시 저장과 읽음, 모두 읽음이 이웃 회원을 막지 않음, UTC, 메트릭 | `NotificationWriterConcurrencyTest` |
 | 팬미팅 사건별 알림과 알림이 없어야 하는 경우, 롤백, 저장 실패, 누락 쿼리 | `FanMeetingNotificationTest` |
+| 티켓팅 사건별 알림과 알림이 없어야 하는 경우, 롤백, 저장 실패, 누락 쿼리 | `TicketCheckoutServiceTest` |
+| 예매자가 대기열보다 많은 취소, 공연 조회 실패 뒤 재시도 | `TicketNotificationListenerTest` |
 | 당첨자가 대기열보다 많아도 전원 저장 | `FanMeetingNotificationBatchTest` |
 | 대기열 초과, 여러 명 저장 중 일부 실패 | `NotificationDispatcherTest` |
 | 권한, 정렬, 페이지 | `NotificationApiTest` |
