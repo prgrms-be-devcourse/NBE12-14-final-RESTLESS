@@ -135,7 +135,8 @@ public class FanMeetingDrawTransitions {
             FanMeetingSelection selection = selections.save(
                     FanMeetingSelection.winner(run, winner.getApplicationId(), winner.getUserId(), rank++, now));
             FanMeetingOrder order = orders.save(FanMeetingOrder.issue(selection, claim.feeAmount(), now));
-            notifications.add(NotificationRequest.winner(event.getId(), order.getId(), order.paymentDeadline()));
+            notifications.add(NotificationRequest.winner(event.getId(), order.getId(), order.getUserId(),
+                    order.paymentDeadline(), now));
         }
         rank = 1;
         for (Candidate reserve : plan.reserves()) {

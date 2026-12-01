@@ -123,7 +123,8 @@ public class FanMeetingPromotion {
                 }
                 reserve.promote(now);
                 FanMeetingOrder order = orders.save(FanMeetingOrder.issue(reserve, event.getFeeAmount(), now));
-                notifications.add(NotificationRequest.promotion(eventId, order.getId(), order.paymentDeadline()));
+                notifications.add(NotificationRequest.promotion(eventId, order.getId(), order.getUserId(),
+                        order.paymentDeadline(), now));
                 paymentPending++;
                 vacancy--;
             }
