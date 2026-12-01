@@ -424,6 +424,19 @@ class TicketCheckoutServiceTest {
     @DisplayName("결제 대상 조회와 승인 시작")
     class ApprovalPreparation {
         @Test
+        @DisplayName("주최 취소 전 수락한 동일 승인은 기한이 지난 재수신에도 유지된다")
+        void cancelledAcceptedAttemptReplayAfterDeadline() {
+            var accepted = acceptStart();
+            long id = accepted.reservation().reservationId();
+            paymentTransaction(() -> { organizerCancellation.cancelReservations(fixture.performanceId(), databaseNow()); return null; });
+            jdbc.update("UPDATE ticket_reservations SET checkout_started_at=DATE_SUB(checkout_started_at, INTERVAL 10 MINUTE), payment_expires_at=DATE_SUB(payment_expires_at, INTERVAL 10 MINUTE), approval_started_at=DATE_SUB(approval_started_at, INTERVAL 10 MINUTE) WHERE id=?", id);
+            var replay = new PaymentAttemptContext(accepted.attempt().paymentId(), instantColumn("approval_started_at", id));
+            assertThat(paymentTransaction(() -> paymentService.onApprovalStarting(id, replay))).isEqualTo(ApprovalDecision.accept());
+            assertThat(reservationStatus(id)).isEqualTo("PAYMENT_PENDING");
+            assertThat(jdbc.queryForObject("SELECT payment_result_pending FROM ticket_reservations WHERE id=?", Boolean.class, id)).isTrue();
+        }
+
+        @Test
         @DisplayName("주최 취소 이후 공통 결제 승인 요청은 PG 호출 전에 거절된다")
         void organizerCancellationRejectsCommonPaymentBeforePg() {
             var reservation = reserve();

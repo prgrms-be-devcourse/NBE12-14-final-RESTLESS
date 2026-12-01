@@ -135,6 +135,10 @@ public class TicketPaymentService {
         if (heldAmount != order.totalAmount()) {
             throw new IllegalStateException("선점 가격 합계와 공통 주문 금액이 다릅니다.");
         }
+        // 취소 전에 수락돼 아직 결과가 미확정인 동일 시도는 최초 기한을 다시 적용하지 않는다.
+        if (reservation.getOrganizerCancelledAt() != null && reservation.isPaymentResultPending() && sameAttempt) {
+            return ApprovalDecision.accept();
+        }
         // 티켓팅 행 잠금과 업무 검증을 마친 기록 시점으로 기한을 판단한다.
         // 뒤이은 주문 잠금 대기로 기한이 지나도 이 트랜잭션이 커밋되면 유효한 시도다.
         Instant now = databaseNow();
