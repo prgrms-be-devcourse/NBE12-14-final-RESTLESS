@@ -57,12 +57,14 @@ export function AuctionCard({ a }: { a: AuctionSummary }) {
   );
 }
 
-export function ConcertCard({ c }: { c: ConcertDetail }) {
+/** past는 공연 기간이 끝난 공연이다. 목록에서 꺼진 것처럼 어둡게 보인다 */
+export function ConcertCard({ c, past = false }: { c: ConcertDetail; past?: boolean }) {
+  const onSale = !past && c.status === "ON_SALE";
   return (
-    <Link href={`/concerts/detail?id=${c.concertId}`} className="fq-card fq-ccard">
-      <Poster seed={c.concertId} word={firstWord(c.title)} kicker={c.status === "ON_SALE" ? "ON SALE" : "COMING SOON"} />
+    <Link href={`/concerts/detail?id=${c.concertId}`} className={`fq-card fq-ccard${past ? " fq-past" : ""}`}>
+      <Poster seed={c.concertId} word={firstWord(c.title)} kicker={past ? "ENDED" : onSale ? "ON SALE" : "COMING SOON"} />
       <div className="fq-ccard-b">
-        <span className={`fq-chip${c.status === "ON_SALE" ? " is-mint" : ""}`}>{c.status === "ON_SALE" ? "예매 중" : "예매 예정"}</span>
+        <span className={`fq-chip${past ? " is-mute" : onSale ? " is-mint" : ""}`}>{past ? "공연 종료" : onSale ? "예매 중" : "예매 예정"}</span>
         <h3>{c.title}</h3>
       </div>
     </Link>
@@ -79,11 +81,12 @@ export const FM_STATUS: Record<string, { label: string; tone: string }> = {
   RECRUITMENT_COMPLETED: { label: "모집 완료", tone: "is-mute" },
 };
 
-export function FanMeetingCard({ f }: { f: FanMeetingSummary }) {
+/** past는 응모가 끝난 팬미팅이다. 목록에서 꺼진 것처럼 어둡게 보인다 */
+export function FanMeetingCard({ f, past = false }: { f: FanMeetingSummary; past?: boolean }) {
   const now = useNow();
   const s = FM_STATUS[f.status] ?? { label: f.status, tone: "" };
   return (
-    <Link href={`/fan-meetings/detail?id=${f.eventId}`} className="fq-card fq-ccard">
+    <Link href={`/fan-meetings/detail?id=${f.eventId}`} className={`fq-card fq-ccard${past ? " fq-past" : ""}`}>
       <Poster seed={f.eventId + 4} word={firstWord(f.title)} kicker="FAN MEETING" ratio="4 / 5" />
       <div className="fq-ccard-b">
         <div className="fq-row">

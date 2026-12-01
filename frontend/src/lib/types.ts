@@ -69,6 +69,8 @@ export type ConcertDetail = {
   title: string;
   status: string;
   createdAt: string;
+  /** 공연 기간 마지막 날 (YYYY-MM-DD). 정하지 않은 공연은 null */
+  periodEndDate?: string | null;
 };
 export type ConcertPage = {
   content: ConcertDetail[];
