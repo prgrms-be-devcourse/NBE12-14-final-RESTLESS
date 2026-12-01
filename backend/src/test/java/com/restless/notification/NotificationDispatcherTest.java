@@ -9,9 +9,39 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class NotificationDispatcherTest {
+    @Test
+    void 한_작업으로_대량_수신자를_저장하고_실패한_사람_뒤도_계속한다() throws Exception {
+        NotificationExecutor executor = new NotificationExecutor(1, 1, "notification-batch-test-");
+        var registry = new SimpleMeterRegistry();
+        var metrics = new NotificationMetrics(executor, registry);
+        var dispatcher = new NotificationDispatcher(executor, metrics);
+        AtomicInteger saved = new AtomicInteger();
+        CountDownLatch finished = new CountDownLatch(1);
+        CountDownLatch regularFinished = new CountDownLatch(1);
+        try {
+            List<Integer> recipients = java.util.stream.IntStream.range(0, 2_000).boxed().toList();
+            dispatcher.submit("regular", regularFinished::countDown);
+            dispatcher.submitMany(recipients, id -> "order:" + id, id -> {
+                if (id == 1000) throw new IllegalStateException("one recipient failed");
+                saved.incrementAndGet();
+                if (id == 1999) finished.countDown();
+            });
+            assertThat(finished.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(regularFinished.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(saved).hasValue(1_999);
+            assertThat(registry.get("notification.failure").tag("stage", "save").counter().count()).isEqualTo(1);
+            assertThat(registry.get("notification.failure").tag("stage", "rejected").counter().count()).isZero();
+        } finally {
+            executor.shutdown();
+            registry.close();
+        }
+    }
+
     @Test
     void 가득_찬_대기열은_요청_스레드에서_대신_실행하지_않고_버리며_메트릭을_남긴다() throws Exception {
         NotificationExecutor executor = new NotificationExecutor(1, 1, "notification-test-");
