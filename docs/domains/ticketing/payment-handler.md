@@ -22,7 +22,7 @@
 | onFailed | 해당 시도 최종 실패 확인, 다른 미완료 시도 없음과 현재 기한 검증 | 기한 전 PAYMENT_PENDING/HELD 유지. 기한과 같거나 이후 RELEASED, 선점 RELEASED·좌석 반환·reserved 감소 |
 | onUnknown | 해당 시도의 결과 불명확 기록 | PAYMENT_PENDING → RECONCILING. 좌석 HELD와 reserved 유지 |
 | onRefunded(COMPENSATION) | 현재 시도의 PG 취소 확정, 미확정 예약·자원 검증 | 예약·선점 RELEASED, 좌석 AVAILABLE/NULL, reserved 감소, 주문 CANCELLED. confirmed는 유지 |
-| onRefundRequesting(CUSTOMER_REFUND) | 본인 결제와 기한·확정 자원 검증 | 예약·주문 REFUND_PENDING, 좌석과 티켓 보존 |
+| onRefundRequesting(CUSTOMER_REFUND) | 본인 결제·공연장 시간대의 100% 전액 환불 구간·확정 자원 검증. 부분 환불 전에는 80%·70% 구간을 거절 | 예약·주문 REFUND_PENDING, 좌석과 티켓 보존 |
 | onRefundRejected(CUSTOMER_REFUND) | PG 취소 최종 거절 | 예약 REFUND_RECONCILING, 주문 REFUND_REVIEW, 좌석과 티켓 보존 |
 | onRefunded(CUSTOMER_REFUND) | 동일 결제와 확정 자원 검증 후 전액 취소 확정 | 예약 CANCELLED, 주문 REFUNDED, 티켓 CANCELLED, 좌석 AVAILABLE, confirmed 감소 |
 
