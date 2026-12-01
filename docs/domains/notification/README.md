@@ -1,6 +1,6 @@
 # 알림
 
-> 관련 코드: `backend/src/main/java/com/restless/notification/`, `AuctionNotificationListener`, `CreditRefundNotificationListener`, `FanMeetingNotificationListener`, `FanMeetingNotificationAdapter`, `TicketNotificationListener`, `frontend/src/components/NotificationBell.tsx`, `frontend/src/app/(main)/me/notifications/`
+> 관련 코드: `backend/src/main/java/com/restless/notification/`, `AuctionNotificationListener`, `CreditRefundNotificationListener`, `FanMeetingNotificationListener`, `FanMeetingNotificationAdapter`, `TicketNotificationListener`, `DropNotificationListener`, `frontend/src/components/NotificationBell.tsx`, `frontend/src/app/(main)/me/notifications/`
 >
 > 상태: 구현 (2026-11-30, #626)
 
@@ -15,7 +15,7 @@
 | 경매, 크레딧 | 구현 (#626) |
 | 팬미팅 | 구현 (#683) |
 | 티켓팅 | 구현 (#684) |
-| 드롭 | 진행 중 (#685) |
+| 드롭 | 구현 (#685) |
 
 회원이 화면에서 바로 본 결과(결제 완료, 포기)는 알리지 않는다. 환불은 돈이 오간 기록이라 본인이 신청해 바로 끝나도 알린다. 결제가 "확인 중"이었다가 나중에 확정·실패한 경우는 알린다. 이메일, 푸시, 알림용 SSE, 관심 경매의 시작·마감, 응모 탈락, 기한 임박 알림은 범위 밖이다.
 
@@ -75,7 +75,7 @@
 | `DROP_PAYMENT_REFUNDED` | 확정하지 못한 결제의 자동 환불(보상 취소) 완료 | `DROP_PAYMENT_REFUNDED:<점유 ID>` |
 
 - 판매 취소는 커밋 뒤 알림 스레드가 결제 완료(`CONFIRMED`) 점유를 나눠 읽어 보낸다. 주문이 환불 진행 중(`REFUND_PENDING`)이거나 이미 환불됐으면 뺀다. 환불 확인 필요(`REFUND_REVIEW`)인 주문은 00:30 환불 대상이므로 함께 보낸다.
-- 확인 중이던 결제의 결과를 알릴 때 드롭이 이미 취소됐으면, 확정은 `DROP_CANCELLED`로 바꿔 보내고 실패는 재결제를 안내하지 않는다. 판정은 알림 스레드가 하므로 결제 트랜잭션에 조회를 더하지 않는다.
+- 확인 중이던 결제의 결과를 알릴 때 드롭이 이미 취소됐으면, 확정은 `DROP_CANCELLED`로 바꿔 보내고 실패는 재결제 대신 판매 취소로 구매가 완료되지 않았음을 안내한다. 기한이 지나 점유가 풀린 실패도 재결제를 안내하지 않는다. 판정은 알림 스레드가 하므로 결제 트랜잭션에 조회를 더하지 않는다.
 - 취소와 거의 동시에 바로 승인된 구매는 취소 알림을 받지 못할 수 있다. 취소된 드롭의 환불 완료 알림은 판매 취소로 환불했다고 안내한다.
 - 결제하지 않아 점유가 풀린 것과 상태를 바꾸지 못한 환불은 알리지 않는다.
 
@@ -155,8 +155,10 @@
 | 팬미팅 사건별 알림과 알림이 없어야 하는 경우, 롤백, 저장 실패, 누락 쿼리 | `FanMeetingNotificationTest` |
 | 티켓팅 사건별 알림과 알림이 없어야 하는 경우, 롤백, 저장 실패, 누락 쿼리 | `TicketCheckoutServiceTest` |
 | 예매자가 대기열보다 많은 취소, 공연 조회 실패 뒤 재시도 | `TicketNotificationListenerTest` |
+| 드롭 사건별 알림과 알림이 없어야 하는 경우, 롤백, 저장 실패, 누락 쿼리 | `DropPaymentLifecycleIntegrationTest`, `DropCancelRefundIntegrationTest` |
+| 구매자가 대기열보다 많은 드롭 취소, 상품 조회 실패 뒤 재시도, 환불 중 제외 | `DropNotificationListenerTest` |
 | 당첨자가 대기열보다 많아도 전원 저장 | `FanMeetingNotificationBatchTest` |
-| 대기열 초과, 여러 명 저장 중 일부 실패 | `NotificationDispatcherTest` |
+| 대기열 초과, 여러 명 저장 중 일부 실패, 나눠 읽기 | `NotificationDispatcherTest` |
 | 권한, 정렬, 페이지 | `NotificationApiTest` |
 | 90일 경계와 묶음 삭제 | `NotificationCleanupTest` |
 
