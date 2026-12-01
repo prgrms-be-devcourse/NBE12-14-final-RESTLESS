@@ -89,7 +89,7 @@
 
 저장과 읽음은 먼저 **회원별 잠금**(MySQL `GET_LOCK('notification:user:<회원 ID>')`, 최대 10초)을 잡는다. 커밋이나 롤백 뒤에 푼다. 잠금 안에서 잠그지 않는 조회로 같은 `event_key`와 안 읽은 추월이 있는지 보고, 넣거나 PK로 바꾼다. 격리 수준은 READ COMMITTED다.
 
-`INSERT ... ON DUPLICATE KEY UPDATE`는 쓰지 않는다. 보조 UNIQUE에 간격 잠금을 잡아 **서로 다른 회원**의 저장끼리 교착했다 (#626 검토, 회원 8명 동시 저장·읽음 20회에서 13건 실패). "모두 읽음"도 REPEATABLE READ로 되돌리면 교착한다. `UNIQUE`는 마지막 방어다.
+`INSERT ... ON DUPLICATE KEY UPDATE`는 쓰지 않는다. 보조 UNIQUE에 간격 잠금을 잡아 **서로 다른 회원**의 저장끼리 교착했다 (#626 검토, 회원 8명 동시 저장·읽음 20회에서 13건 실패). "모두 읽음"은 대상 ID를 잠금 없이 고른 뒤 PK로만 바꾼다. 회원과 ID 범위 조건으로 바로 UPDATE하면 MySQL이 회원 인덱스와 PK를 함께 쓰며(index merge) 다음 번호 회원의 행까지 잠가 교착한다 (#683 CI에서 발견, 같은 조건 800회 중 3회 재현, 수정 뒤 1,000회 0건). `UNIQUE`는 마지막 방어다.
 
 시각은 UTC `LocalDateTime`으로 저장한다. `Timestamp`는 서버 시간대로 저장돼 KST 로컬에서 9시간 어긋난다.
 
