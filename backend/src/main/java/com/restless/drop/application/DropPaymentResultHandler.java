@@ -17,6 +17,7 @@ import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +35,7 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
     private final DropReservationSettlement settlement;
     private final Clock clock;
     private final MeterRegistry meters;
+    private final ApplicationEventPublisher events;
 
     @Override
     public PayableType type() { return PayableType.DROP; }
@@ -79,6 +81,7 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
             return ApprovalDecision.accept();
         }
         if (!reservation.isApprovalPending()) return reject("approved", "DROP_INVALID_STATE");
+        var previousStatus = reservation.getStatus();
         var now = clock.instant();
         var order = orders.find(reservation.getOrderId()).orElseThrow(() -> new IllegalStateException("Drop order is missing"));
         if (payment.amount() != order.totalAmount()) {
@@ -87,6 +90,9 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
         }
         reservation.confirm(payment.paymentId(), now);
         settlement.confirm(reservation);
+        if (previousStatus == DropReservationStatus.RECONCILING) {
+            publish(DropReservationResultEvent.Result.PAYMENT_CONFIRMED, reservation, payment.paymentId(), false, now);
+        }
         count("approved", "confirmed");
         return ApprovalDecision.accept();
     }
@@ -101,11 +107,18 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
             return;
         }
         var now = clock.instant();
+        var previousStatus = reservation.getStatus();
         if (reservation.retryAfterFailure(attempt.paymentId(), now)) {
             orders.changeStatus(reservation.getOrderId(), OrderStatus.PENDING_PAYMENT);
+            if (previousStatus == DropReservationStatus.RECONCILING) {
+                publish(DropReservationResultEvent.Result.PAYMENT_FAILED, reservation, attempt.paymentId(), true, now);
+            }
             count("failed", "retryable");
         } else if (reservation.releaseAfterFailure(attempt.paymentId(), now)) {
             settlement.release(reservation);
+            if (previousStatus == DropReservationStatus.RECONCILING) {
+                publish(DropReservationResultEvent.Result.PAYMENT_FAILED, reservation, attempt.paymentId(), false, now);
+            }
             count("failed", "released");
         }
     }
@@ -162,7 +175,10 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
             count("refund_rejected", "ignored");
             return;
         }
-        orders.changeStatus(reservation.getOrderId(), OrderStatus.REFUND_REVIEW);
+        var now = clock.instant();
+        if (orders.changeStatus(reservation.getOrderId(), OrderStatus.REFUND_REVIEW)) {
+            publish(DropReservationResultEvent.Result.REFUND_REJECTED, reservation, refund.paymentId(), false, now);
+        }
         count("refund_rejected", "review");
     }
 
@@ -189,8 +205,12 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
                 anomaly(payableId);
                 return;
             }
-            reservation.restore(refund.paymentId(), now);
+            if (!reservation.restore(refund.paymentId(), now)) {
+                anomaly(payableId);
+                return;
+            }
             settlement.restore(reservation);
+            publish(DropReservationResultEvent.Result.REFUNDED, reservation, refund.paymentId(), false, now);
             count("refunded", "restored");
         } else if (refund.kind() == PaymentRefundKind.COMPENSATION) {
             if (reservation.getStatus() == DropReservationStatus.RELEASED) {
@@ -202,6 +222,7 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
                 return;
             }
             settlement.release(reservation);
+            publish(DropReservationResultEvent.Result.PAYMENT_REFUNDED, reservation, refund.paymentId(), false, now);
             count("refunded", "released");
         } else {
             anomaly(payableId);
@@ -216,6 +237,12 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
     private ApprovalDecision reject(String event, String reason) {
         count(event, "rejected");
         return ApprovalDecision.reject(reason);
+    }
+
+    private void publish(DropReservationResultEvent.Result result, DropReservation reservation, Long paymentId,
+                         boolean retryable, java.time.Instant occurredAt) {
+        events.publishEvent(new DropReservationResultEvent(result, reservation.getId(), reservation.getDropId(),
+                reservation.getOrderId(), reservation.getUserId(), paymentId, retryable, occurredAt));
     }
 
     private void count(String event, String result) {
