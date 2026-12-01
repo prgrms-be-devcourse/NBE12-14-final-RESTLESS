@@ -18,6 +18,7 @@
 | GET | `/api/concerts/{concertId}` | 공연 상세 | 구현 |
 | GET | `/api/concerts/{concertId}/performances` | 공연 회차 목록 | 구현 |
 | POST | `/api/organizer/concerts` | 주최자 공연 등록 | 구현 |
+| GET | `/api/organizer/venues` | 주최자용 공연장·배치 목록 | 구현 |
 | POST | `/api/organizer/concerts/{concertId}/unpublish` | 공연 비공개 전환 | 구현 |
 | POST | `/api/organizer/concerts/{concertId}/publish` | 공연과 등록된 전체 회차 공개 | 구현 |
 | GET | `/api/organizer/concerts` | 본인 공연 목록 (페이지 조회) | 구현 |
@@ -50,7 +51,7 @@
 
 ## 주최자 정책과의 관계
 
-[주최자 정책](../../domains/ticketing/organizer-policy.md)(2026-11-26 개정)이 정본이다. 아래 주최자 API 본문은 현재 구현 기록이다. 개정 정책 중 공연 단위 예매 오픈과 예매 마감 기본값은 구현했다(#458). 공개 뒤 회차 추가와 비공개·재공개도 지원한다. soft delete도 지원한다. 나머지(주최 측 취소, 고객 환불 기한·비율)는 아직 구현 전이며 차이는 [구현 계약](../../domains/ticketing/organizer-implementation.md) 2절에 있다. 구현할 때 이 문서의 해당 API를 함께 고친다.
+[주최자 정책](../../domains/ticketing/organizer-policy.md)(2026-11-26 개정)이 정본이다. 아래 주최자 API 본문은 현재 구현 기록이다. 개정 정책 중 공연 단위 예매 오픈과 예매 마감 기본값은 구현했다(#458). 공개 뒤 회차 추가와 비공개·재공개도 지원한다. soft delete도 지원한다. 주최 측 취소·전액 환불 배치도 지원한다. 고객 환불은 공연장 현지 날짜 기준 D-7 날짜까지의 전액 환불을 지원한다. 부분 환불 구간은 공통 결제 기능이 지원될 때까지 거절한다. 세부 내용은 아래 [티켓 전액 환불](#티켓-전액-환불)과 [구현 계약](../../domains/ticketing/organizer-implementation.md) 2절을 따른다.
 
 ## 주최자 공연 등록과 관리 조회
 
@@ -122,6 +123,7 @@
 
 `PUT /api/organizer/concerts/{concertId}/section-prices`는 공개 전이며 회차가 없는 본인 공연의 공통 구역별 등급과 가격을 전체 설정한다.
 
+`GET /api/organizer/venues`는 활성 ORGANIZER·ADMIN에게 공연장 ID·이름·주소와 소속 배치 ID·이름·상태·판매 가능 좌석 수를 반환한다. 기존 등록 정책과 같이 상태에 따른 필터는 적용하지 않는다. 좌석 수는 해당 배치의 판매 가능 좌석을 집계하며 공연장 고정 수용 인원은 아니다.
 ```json
 {
   "sections": [
@@ -492,9 +494,9 @@ Java 엔티티, Repository는 Performance/PerformanceRepository, DB 테이블은
 
 확정 예약의 환불은 공통 `POST /api/payments/{paymentId}/refunds`를 사용하며, 로그인한 본인의 결제만 요청할 수 있다. 결제 ID는 본인 주문 상세의 최근 결제 정보에서 확인할 수 있다. 요청 헤더 `Idempotency-Key`, 환불 사유와 응답 형식은 [공통 환불 API](payment.md#손님-전액-환불)를 따른다.
 
-예약 전체를 수수료 없이 전액 환불한다. 공연 시작 1시간 전 정각부터 신규 요청을 거절하며 사용한 티켓은 환불할 수 없다. 요청 수락 후 결과 확정 전에는 티켓과 좌석을 보존한다. 취소 완료 시에만 티켓을 취소하고 좌석과 구매 확정 수량을 반환한다. 최종 거절 뒤 마감 전 새 키로 재요청할 수 있다.
+요청 금액은 클라이언트에서 받지 않으며, 현재 공통 결제는 부분 환불을 지원하지 않으므로 공연장 시간대 기준 공연 시작일 7일 전 날짜(그날 23:59까지) 안에서만 예약 전체를 수수료 없이 전액 환불한다. 이보다 늦은 80%·70% 환불 구간은 부분 환불이 지원되기 전까지 거절한다. 최종 고객 취소 기한은 공연 시작 전날 오후 5시이며, 그 뒤에는 환불할 수 없다. 사용한 티켓은 환불할 수 없다. 요청 수락 후 결과 확정 전에는 티켓과 좌석을 보존한다. 취소 완료 시에만 티켓을 취소하고 좌석과 구매 확정 수량을 반환한다. 최종 거절 뒤 지원 가능한 환불 구간 안에서는 새 키로 재요청할 수 있다.
 
-공통 결제 조회 `GET /api/payments/{paymentId}`의 최근 환불 요약으로 진행·불명확·완료·거절 상태를 확인한다. 불명확한 결과는 공통 재확인 작업이 처리하며 좌석을 반환하지 않는다. 상세 상태와 잠금 순서는 [티켓팅 Handler 문서](../../domains/ticketing/payment-handler.md#정상-환불-요청-내부-준비-2026-11-22)를 따른다.
+공통 결제 조회 `GET /api/payments/{paymentId}`의 최근 환불 요약으로 진행·불명확·완료·거절 상태를 확인한다. 불명확한 결과는 공통 재확인 작업이 처리하며 좌석을 반환하지 않는다. 구현 상태와 정책 차이는 [주최자 구현 문서 2절](../../domains/ticketing/organizer-implementation.md#2-2026-11-26-정책-개정과의-차이)을 따른다.
 
 ## 본인 발급 티켓 목록과 상세
 
@@ -572,6 +574,14 @@ Java 엔티티, Repository는 Performance/PerformanceRepository, DB 테이블은
 
 검증 테스트: `TicketCheckoutServiceTest.TicketOrderDetail`.
 
+### 주최 측 취소와 환불
+
+`POST /api/organizer/concerts/{concertId}/cancel`은 비공개 공연의 모든 회차가 시작 전일 때 공연과 회차를 취소한다. `POST /api/organizer/performances/{performanceId}/cancel`은 공개 여부와 무관하게 시작 전 회차를 취소한다. 소유 주최자와 ADMIN이 호출할 수 있고 타인의 공연·회차는 404다. 성공과 반복 요청은 204다. 취소는 되돌릴 수 없으며 취소된 공연은 재공개할 수 없다.
+
+확정 예약에는 주최 측 취소 시각을 기록하고 발급 티켓을 취소한다. 결제 전 HELD는 checkout을 막고 기존 만료로 반환한다. checkout은 했지만 승인 시도가 아직 수락되지 않았다면 취소 후 신규 승인 시작을 거절한다(거절 사유 `TICKET_ORGANIZER_CANCELLED`). 취소 전에 수락된 승인 시도의 재수신과 결과는 유지하며 완료 시 취소 티켓으로 발급하고 후속 배치가 환불한다. 취소된 회차의 신규 선점은 거절한다.
+
+환불 배치는 기본 매일 00:30 KST에 시작하고 해당 기준 시각까지 취소된 예약을 100건씩 조회해 예약별 고정 멱등 키로 공통 결제 전액 환불을 순차 요청한다. PG 호출 중 DB 트랜잭션을 열지 않으며 UNKNOWN은 공통 재확인에 맡긴다. 환불 완료 전에는 좌석 소유권을 보존하고, 완료 후에만 반환한다. 선점·예약 이력이 있는 회차는 주최 측 회차 취소 후 미완료 환불이나 진행 중 예약이 없으면 이력을 남긴 채 삭제할 수 있다. 환불할 결제가 없던 반환·만료 이력만 있어도 회차 취소 뒤 삭제할 수 있다.
+
 ### 공연 비공개와 재공개
 
 `POST /api/organizer/concerts/{concertId}/unpublish`는 공연을 비공개로 전환하고 관리 상세를 반환한다. 반복 요청도 200이며 공개 이력과 최초 공개 시각은 유지한다. 소유 주최자와 ADMIN이 호출할 수 있고 다른 주최자는 404다. 비공개 후 좌석 응답 캐시가 최대 0.5초 남을 수 있으나 신규 선점은 공개 여부를 다시 검사한다. 캐시는 조회 시작부터 유효 시간을 세고 500ms 이하로 설정한다. 느린 조회를 세 번 재시도해도 유효 시간 내 완료하지 못하면 503 `SERVER_BUSY`다. 진행 중인 결제와 기존 예약·티켓·환불은 유지한다.
@@ -582,6 +592,6 @@ Java 엔티티, Repository는 Performance/PerformanceRepository, DB 테이블은
 
 - `POST /api/organizer/concerts/{concertId}/performances/batch`: 공통 `maxTicketsPerUser`, 회차별 `performances[{startsAt,bookingClosesAt}]`을 받는다. 예매 오픈은 공연 값을 쓰고, `bookingClosesAt`을 비우면 단건 등록과 같은 기본값이다. 1~10개이며 201 응답은 `{performances:[...]}`이다. 회차와 좌석은 한 트랜잭션으로 처리하며 하나라도 실패하면 전체 취소한다. 회차 검증 오류의 `details.performanceIndex`는 요청 배열의 0부터 시작하는 순서다. 공개 이력이 있는 공연에도 시작과 예매 마감이 DB 현재 시각보다 미래인 회차를 추가할 수 있다. 공연 예매 오픈이 없는 기존 공연은 400이다.
 - `PUT /api/organizer/concerts/{concertId}/venue-layout`: `venueId`, `layoutId`를 받는다. 공개 이력과 회차가 없는 경우 변경할 수 있으며 실제 변경 시 공통 가격을 삭제한다. 동일 설정의 재요청은 가격을 유지한다. 공개 이력이 있거나 회차가 있는 공연을 다른 공연장·배치로 바꾸는 요청은 400 `INVALID_REQUEST`, 없는 공연장이나 그 공연장에 속하지 않은 배치는 404 `NOT_FOUND`다.
-- `DELETE /api/organizer/performances/{performanceId}`: 선점·예약 이력이 없는 회차와 판매 좌석을 정리하고 회차를 soft delete한다. 성공은 204, 이력이나 사용 중인 좌석이 있으면 409 `CONCERT_DELETE_CONFLICT`다.
-- `DELETE /api/organizer/concerts/{concertId}`: 비공개 공연에 진행 중 또는 환불 미완료 예약이 없으면 공연과 회차를 soft delete한다. 초안의 회차도 함께 삭제한다. 이력 없는 판매 좌석과 공통 가격은 지우고 이력 및 드롭·경매 참조는 보존한다. 공개 중이거나 처리 중 예약이 있으면 409다. 주최 측 취소 후 환불 완료 삭제는 #461에서 확장한다.
+- `DELETE /api/organizer/performances/{performanceId}`: 선점·예약 이력이 없으면 판매 좌석을 정리하고 회차를 soft delete한다. 이력이 있다면 회차 취소 후 진행 중 예약과 미완료 환불이 없을 때 이력을 보존해 삭제한다. 성공은 204, 조건 미충족은 409 `CONCERT_DELETE_CONFLICT`다.
+- `DELETE /api/organizer/concerts/{concertId}`: 비공개 공연에 진행 중 또는 환불 미완료 예약이 없으면 공연과 회차를 soft delete한다. 초안의 회차도 함께 삭제한다. 이력 없는 판매 좌석과 공통 가격은 지우고 이력 및 드롭·경매 참조는 보존한다. 공개 중이거나 처리 중 예약이 있으면 409다. 공개 이력이 있는 공연에 선점·예약 이력이 있었다면 공연 전체 취소 후 미완료 예약·환불이 없어야 삭제한다. 이미 삭제한 회차의 이력도 검사하며 모든 이력은 보존한다.
 - ADMIN도 같은 조건을 따르며 다른 주최자의 접근은 404다. 삭제와 선점은 회차 행 잠금으로 직렬화한다. 삭제된 공연·회차는 고객·주최자 조회에서 404이며 본인 티켓 이력의 공연 정보는 유지한다. 좌석 캐시는 최대 0.5초 유지될 수 있다.

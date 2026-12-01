@@ -132,7 +132,7 @@ export function pollDelay(view: { position?: number | null; pollAfterMs?: number
 }
 
 /**
- * 429, 503 DROP_QUEUE_BUSY 뒤 다시 보낼 때까지 기다릴 시간. Retry-After에 0~20%(최소 200ms) 지터를 더한다.
+ * 429, 503 DROP_QUEUE_BUSY와 SERVER_BUSY 뒤 다시 보낼 때까지 기다릴 시간. Retry-After에 0~20%(최소 200ms) 지터를 더한다.
  * Retry-After가 없으면 fallbackMs를 쓴다. random은 테스트에서 바꿔 넣는다.
  */
 export function retryDelay(retryAfterMs: number | null | undefined, fallbackMs: number, random: () => number = Math.random): number {
@@ -141,7 +141,10 @@ export function retryDelay(retryAfterMs: number | null | undefined, fallbackMs: 
   return Math.round(base + jitter);
 }
 
-/** 503 DROP_QUEUE_BUSY 진입을 자동으로 다시 보내는 횟수. 진입 Retry-After 5초 x 5회가 10초 5회 제한 창보다 길어 429에 닿지 않는다 */
+/**
+ * 503 DROP_QUEUE_BUSY, SERVER_BUSY 진입을 자동으로 다시 보내는 횟수. 처음 요청을 더해 4번이라 10초 5회 제한에 닿지 않는다.
+ * SERVER_BUSY는 서버의 도메인별 동시 처리 상한(ADR-0011)이 요청 처리 전에 돌려준 것이라 횟수 제한에도 세지 않는다.
+ */
 export const ENTRY_BUSY_RETRIES = 3;
 
 /**
@@ -157,18 +160,52 @@ export function reserveRetryDelay(attempt: number, retryAfterMs: number | null |
 
 // ── 서버 응답 분류
 
+/** 서버가 혼잡해 처리 전에 돌려준 503. Retry-After 뒤 같은 요청을 다시 보내도 안전하다 */
+export function isBusy(e: { status?: number; code?: string } | null | undefined): boolean {
+  return e?.code === "DROP_QUEUE_BUSY" || e?.code === "SERVER_BUSY";
+}
+
 export type EntryFailure = "busy" | "soldOut" | "notOnSale" | "rateLimited" | "unknown" | "rejected";
 
-/** 대기열 진입 실패의 종류. busy는 같은 요청을 Retry-After 뒤 다시 보내도 안전하다 */
+/**
+ * 대기열 진입 실패의 종류. busy는 같은 요청을 Retry-After 뒤 다시 보내도 안전하다.
+ * SERVER_BUSY는 서버가 요청을 처리하기 전에 거절한 것이라 상태를 바꾸지 않았다 (ADR-0011).
+ */
 export function entryFailure(e: { status?: number; code?: string } | null | undefined): EntryFailure {
   const code = e?.code;
   const status = e?.status ?? 0;
-  if (code === "DROP_QUEUE_BUSY") return "busy";
+  if (isBusy(e)) return "busy";
   if (code === "DROP_SOLD_OUT") return "soldOut";
   if (code === "DROP_NOT_ON_SALE") return "notOnSale";
   if (status === 429 || code === "TOO_MANY_REQUESTS") return "rateLimited";
   if (status === 0 || status >= 500) return "unknown";
   return "rejected";
+}
+
+export type SoldOutRecheck<T> = { kind: "resume"; view: T } | { kind: "soldOut" } | { kind: "unknown" };
+
+/**
+ * 진입이 409 DROP_SOLD_OUT일 때 이미 이 SKU에서 기다리는 중인지 상태 조회로 확인한다.
+ * 서버의 대기 수요 진입 마감(#660)은 회원을 보지 않아, 이미 대기 중인 회원이 다시 진입해도 409다. 대기 행은 그대로다.
+ * known은 이 화면이 이 SKU로 진입을 보낸 적이 있거나 서버가 이 SKU의 대기를 알려 준 적이 있다는 뜻이다.
+ * 판매 중 품절 회원 모두가 상태 조회를 더 부르지 않게, known일 때만 묻는다.
+ * 조회가 404면 기다리는 대기가 없는 것이고, 그 밖의 실패는 결과를 모르는 것이다.
+ */
+export async function recheckAfterSoldOut<T extends { status: string; variantId?: number | null }>(
+  known: boolean,
+  variantId: number,
+  me: () => Promise<T>,
+): Promise<SoldOutRecheck<T>> {
+  if (!known) return { kind: "soldOut" };
+  let view: T;
+  try {
+    view = await me();
+  } catch (e) {
+    return (e as { status?: number } | null)?.status === 404 ? { kind: "soldOut" } : { kind: "unknown" };
+  }
+  const live = view.status === "WAITING" || view.status === "ADMITTED";
+  const sameSku = view.variantId == null || view.variantId === variantId;
+  return live && sameSku ? { kind: "resume", view } : { kind: "soldOut" };
 }
 
 export type ReserveFailure = "unknown" | "soldOut" | "admissionExpired" | "notOnSale" | "activeExists" | "invalid" | "rejected";
