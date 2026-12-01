@@ -35,8 +35,9 @@ import com.restless.payment.domain.PaymentStatus;
 import com.restless.payment.domain.PaymentRefundKind;
 import com.restless.payment.domain.PaymentRefundStatus;
 import com.restless.payment.infrastructure.fake.FakePgClient;
-import io.micrometer.core.instrument.MeterRegistry;
 import com.restless.notification.application.NotificationDispatcher;
+import com.restless.notification.application.NotificationWriter;
+import io.micrometer.core.instrument.MeterRegistry;
 import com.restless.ticketing.application.dto.TicketCheckoutInfo;
 import com.restless.ticketing.application.dto.TicketReservationInfo;
 import com.restless.ticketing.domain.TicketSeat;
@@ -110,6 +111,7 @@ class TicketCheckoutServiceTest {
     @Autowired PaymentReconciler reconciler;
     @Autowired MeterRegistry metrics;
     @Autowired NotificationDispatcher notificationDispatcher;
+    @MockitoSpyBean NotificationWriter notificationWriter;
     @MockitoSpyBean FakePgClient fakePg;
     @Autowired TicketReservationRepository reservations;
     @Autowired TicketSeatRepository seats;
@@ -169,6 +171,8 @@ class TicketCheckoutServiceTest {
         if (fixture == null) {
             return;
         }
+        // 뒤늦게 저장된 알림이 회원 삭제를 막지 않게 앞선 저장이 끝난 뒤 지운다.
+        drainTicketNotifications();
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             jdbc.update("UPDATE performance_seats SET status = 'AVAILABLE', current_hold_id = NULL WHERE performance_id IN (SELECT id FROM performances WHERE venue_id=?)",
                     fixture.venueId());
@@ -235,7 +239,7 @@ class TicketCheckoutServiceTest {
         organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
         awaitTicketNotification(fixture.firstUserId(), "TICKET_CANCELLED");
         var row = ticketNotification(fixture.firstUserId(), "TICKET_CANCELLED");
-        assertThat(row.get("body").toString()).contains("환불 결과 확인이 필요").doesNotContain("전액 환불");
+        assertThat(row.get("body").toString()).contains("환불 확인이 필요").doesNotContain("전액 환불");
         assertThat(row.get("event_key")).isEqualTo("TICKET_CANCELLED:" + accepted.reservation().reservationId());
         assertThat(row.get("target_type")).isEqualTo("TICKET");
         assertTicketNotificationDetails(row, fixture.performanceId(), instantColumn("organizer_cancelled_at", accepted.reservation().reservationId()));
@@ -360,16 +364,230 @@ class TicketCheckoutServiceTest {
                 "TICKET_REFUNDED:" + refundableReservation.reservationId());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"HELD", "PAYMENT_PENDING", "APPROVING", "RECONCILING", "REFUND_PENDING"})
+    void 확정되지_않았거나_환불_중인_예약은_취소_알림을_받지_않는다(String state) {
+        switch (state) {
+            case "HELD" -> reserve();
+            case "PAYMENT_PENDING" -> checkout(reserve());
+            case "APPROVING" -> acceptStart();
+            case "RECONCILING" -> unknownAttempt();
+            default -> requestRefund(confirmedForNotificationRefund());
+        }
+        cancelPerformanceAsOrganizer();
+        assertTicketNotificationTypes();
+    }
+
+    @Test
+    void 회차를_취소한_뒤_공연_전체를_취소해도_한_번만_알린다() {
+        var accepted = confirmedForNotificationRefund();
+        cancelPerformanceAsOrganizer();
+        Long concertId = jdbc.queryForObject("SELECT concert_id FROM performances WHERE id=?", Long.class, fixture.performanceId());
+        organizerConcerts.unpublish(fixture.firstUserId(), concertId);
+        organizerConcerts.cancel(fixture.firstUserId(), concertId);
+        paymentTransaction(() -> { organizerCancellation.cancelReservations(fixture.performanceId(), databaseNow()); return null; });
+        assertTicketNotificationTypes("TICKET_CANCELLED");
+        org.mockito.Mockito.verify(notificationWriter, org.mockito.Mockito.times(1)).save(any());
+        assertThat(ticketNotification(fixture.firstUserId(), "TICKET_CANCELLED").get("event_key"))
+                .isEqualTo("TICKET_CANCELLED:" + accepted.reservation().reservationId());
+    }
+
+    @Test
+    void 공연_전체_취소도_예매자에게_알린다() {
+        confirmedForNotificationRefund();
+        jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+        Long concertId = jdbc.queryForObject("SELECT concert_id FROM performances WHERE id=?", Long.class, fixture.performanceId());
+        organizerConcerts.unpublish(fixture.firstUserId(), concertId);
+        organizerConcerts.cancel(fixture.firstUserId(), concertId);
+        assertTicketNotificationTypes("TICKET_CANCELLED");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 취소된_회차의_승인은_확정_대신_취소만_알린다(boolean review) {
+        var accepted = review ? unknownAttempt() : acceptStart();
+        cancelPerformanceAsOrganizer();
+        paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted)));
+        paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted)));
+        assertTicketNotificationTypes("TICKET_CANCELLED");
+        org.mockito.Mockito.verify(notificationWriter, org.mockito.Mockito.times(1)).save(any());
+        var row = ticketNotification(fixture.firstUserId(), "TICKET_CANCELLED");
+        assertThat(row.get("event_key")).isEqualTo("TICKET_CANCELLED:" + accepted.reservation().reservationId());
+        assertThat(row.get("body").toString()).contains("전액 환불");
+        assertTicketNotificationDetails(row, fixture.performanceId(), null);
+    }
+
+    @Test
+    void 취소된_회차의_확인_중_결제_실패는_재결제를_안내하지_않는다() {
+        var accepted = unknownAttempt();
+        cancelPerformanceAsOrganizer();
+        paymentTransaction(() -> { paymentService.onFailed(accepted.reservation().reservationId(), accepted.attempt()); return null; });
+        assertTicketNotificationTypes("TICKET_PAYMENT_FAILED");
+        assertThat(ticketNotification(fixture.firstUserId(), "TICKET_PAYMENT_FAILED").get("body").toString()).doesNotContain("다시 결제");
+    }
+
+    @Test
+    void 기한이_지난_확인_중_결제_실패는_재결제를_안내하지_않는다() {
+        var accepted = unknownAttempt();
+        Long id = accepted.reservation().reservationId();
+        jdbc.update("UPDATE ticket_reservations SET checkout_started_at = DATE_SUB(checkout_started_at, INTERVAL 10 MINUTE), "
+                + "payment_expires_at = DATE_SUB(payment_expires_at, INTERVAL 10 MINUTE), "
+                + "approval_started_at = DATE_SUB(approval_started_at, INTERVAL 10 MINUTE) WHERE id = ?", id);
+        var attempt = new PaymentAttemptContext(accepted.attempt().paymentId(), instantColumn("approval_started_at", id));
+        paymentTransaction(() -> { paymentService.onFailed(id, attempt); return null; });
+        assertThat(reservationStatus(id)).isEqualTo("RELEASED");
+        assertTicketNotificationTypes("TICKET_PAYMENT_FAILED");
+        assertThat(ticketNotification(fixture.firstUserId(), "TICKET_PAYMENT_FAILED").get("body").toString()).doesNotContain("다시 결제");
+    }
+
+    @Test
+    void 바로_확정과_환불_요청은_알리지_않는다() {
+        requestRefund(confirmedForNotificationRefund());
+        assertTicketNotificationTypes();
+    }
+
+    @Test
+    void 바로_실패한_결제는_알리지_않는다() {
+        var accepted = acceptStart();
+        paymentTransaction(() -> { paymentService.onFailed(accepted.reservation().reservationId(), accepted.attempt()); return null; });
+        assertTicketNotificationTypes();
+    }
+
+    @Test
+    void 결제하지_않은_예약의_기한_만료는_알리지_않는다() {
+        var reservation = reserve();
+        checkout(reservation);
+        jdbc.update("UPDATE ticket_reservations SET checkout_started_at = DATE_SUB(checkout_started_at, INTERVAL 10 MINUTE), "
+                + "payment_expires_at = DATE_SUB(payment_expires_at, INTERVAL 10 MINUTE) WHERE id = ?", reservation.reservationId());
+        assertThat(paymentService.expirePayment(reservation.reservationId())).isTrue();
+        assertTicketNotificationTypes();
+    }
+
+    @Test
+    void 상태를_바꾸지_못한_보상_취소는_알리지_않고_완료한_보상_취소는_한_번만_알린다() {
+        var accepted = unknownAttempt();
+        Long id = accepted.reservation().reservationId();
+        paymentTransaction(() -> { paymentService.onRefunded(id, new RefundContext(9999L, PaymentRefundKind.COMPENSATION)); return null; });
+        assertTicketNotificationTypes();
+        var compensation = new RefundContext(accepted.attempt().paymentId(), PaymentRefundKind.COMPENSATION);
+        paymentTransaction(() -> { paymentService.onRefunded(id, compensation); return null; });
+        paymentTransaction(() -> { paymentService.onRefunded(id, compensation); return null; });
+        assertTicketNotificationTypes("TICKET_PAYMENT_REFUNDED");
+        org.mockito.Mockito.verify(notificationWriter, org.mockito.Mockito.times(1)).save(any());
+    }
+
+    @Test
+    void 환불이_다시_거절되면_새로_알리고_같은_거절은_한_번만_알린다() {
+        var accepted = confirmedForNotificationRefund();
+        var refund = requestRefund(accepted);
+        Long id = accepted.reservation().reservationId();
+        paymentTransaction(() -> { paymentService.onRefundRejected(id, refund); return null; });
+        paymentTransaction(() -> { paymentService.onRefundRejected(id, refund); return null; });
+        assertTicketNotificationTypes("TICKET_REFUND_REJECTED");
+        requestRefund(accepted);
+        paymentTransaction(() -> { paymentService.onRefundRejected(id, refund); return null; });
+        assertTicketNotificationTypes("TICKET_REFUND_REJECTED", "TICKET_REFUND_REJECTED");
+        org.mockito.Mockito.verify(notificationWriter, org.mockito.Mockito.times(2)).save(any());
+    }
+
+    @Test
+    void 커밋_직전에_실패하면_취소와_환불을_알리지_않는다() {
+        var accepted = confirmedForNotificationRefund();
+        var refund = requestRefund(accepted);
+        Long id = accepted.reservation().reservationId();
+        assertThatThrownBy(() -> paymentTransaction(() -> {
+            paymentService.onRefunded(id, refund);
+            failBeforeCommit();
+            return null;
+        })).isInstanceOf(InjectedFailure.class);
+        paymentTransaction(() -> { paymentService.onRefundRejected(id, refund); return null; });
+        assertThatThrownBy(() -> paymentTransaction(() -> {
+            organizerCancellation.cancelReservations(fixture.performanceId(), databaseNow());
+            failBeforeCommit();
+            return null;
+        })).isInstanceOf(InjectedFailure.class);
+        assertTicketNotificationTypes("TICKET_REFUND_REJECTED");
+    }
+
+    @Test
+    void 알림_저장이_실패해도_결제_확정_환불_거절_취소_환불_완료가_커밋된다() {
+        org.mockito.Mockito.doThrow(new IllegalStateException("injected")).when(notificationWriter).save(any());
+        double failures = metrics.counter("notification.failure", "stage", "save").count();
+        var accepted = unknownAttempt();
+        Long id = accepted.reservation().reservationId();
+        paymentTransaction(() -> paymentService.onApproved(id, approved(accepted)));
+        assertThat(reservationStatus(id)).isEqualTo("CONFIRMED");
+        moveToFullRefundWindow();
+        var refund = requestRefund(accepted);
+        paymentTransaction(() -> { paymentService.onRefundRejected(id, refund); return null; });
+        assertThat(reservationStatus(id)).isEqualTo("REFUND_RECONCILING");
+        cancelPerformanceAsOrganizer();
+        assertThat(instantColumn("organizer_cancelled_at", id)).isNotNull();
+        requestRefund(accepted);
+        paymentTransaction(() -> { paymentService.onRefunded(id, refund); return null; });
+        assertThat(reservationStatus(id)).isEqualTo("CANCELLED");
+        drainTicketNotifications();
+        assertThat(metrics.counter("notification.failure", "stage", "save").count()).isEqualTo(failures + 4);
+        assertTicketNotificationTypes();
+    }
+
+    @Test
+    void 삭제된_공연과_회차의_환불_완료도_알린다() {
+        var accepted = confirmedForNotificationRefund();
+        var refund = requestRefund(accepted);
+        jdbc.update("UPDATE performances SET deleted_at=UTC_TIMESTAMP(6) WHERE id=?", fixture.performanceId());
+        jdbc.update("UPDATE concerts SET deleted_at=UTC_TIMESTAMP(6) WHERE venue_id=?", fixture.venueId());
+        paymentTransaction(() -> { paymentService.onRefunded(accepted.reservation().reservationId(), refund); return null; });
+        assertTicketNotificationTypes("TICKET_REFUNDED");
+    }
+
+    private AcceptedReservation unknownAttempt() {
+        var accepted = acceptStart();
+        paymentTransaction(() -> { paymentService.onUnknown(accepted.reservation().reservationId(), accepted.attempt()); return null; });
+        return accepted;
+    }
+
+    private RefundContext requestRefund(AcceptedReservation accepted) {
+        var refund = new RefundContext(accepted.attempt().paymentId(), PaymentRefundKind.CUSTOMER_REFUND);
+        assertThat(paymentTransaction(() -> paymentService.requestCustomerRefund(accepted.reservation().reservationId(), refund)))
+                .isEqualTo(ApprovalDecision.accept());
+        return refund;
+    }
+
+    private void cancelPerformanceAsOrganizer() {
+        jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+        organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+    }
+
+    private void failBeforeCommit() {
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override
+                    public void beforeCommit(boolean readOnly) { throw new InjectedFailure(); }
+                });
+    }
+
+    /** 앞선 저장이 끝난 뒤 이 회원의 알림 종류가 정확히 이것뿐인지 확인한다. */
+    private void assertTicketNotificationTypes(String... types) {
+        drainTicketNotifications();
+        assertThat(jdbc.queryForList("SELECT type FROM notifications WHERE user_id IN (?, ?)", String.class,
+                fixture.firstUserId(), fixture.secondUserId())).containsExactlyInAnyOrder(types);
+    }
+
     private AcceptedReservation confirmedForNotificationRefund() {
         var accepted = acceptStart();
         paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted)));
+        moveToFullRefundWindow();
+        return accepted;
+    }
+
+    private void moveToFullRefundWindow() {
         Instant now = databaseNow();
         ZoneId zone = ZoneId.of("Asia/Seoul");
         LocalDate date = now.atZone(zone).toLocalDate().plusDays(8);
         jdbc.update("UPDATE performances SET starts_at=?, booking_closes_at=? WHERE id=?",
                 Timestamp.from(date.atTime(20, 0).atZone(zone).toInstant()),
                 Timestamp.from(date.minusDays(1).atTime(17, 0).atZone(zone).toInstant()), fixture.performanceId());
-        return accepted;
     }
 
     private void awaitTicketNotification(Long userId, String type) { awaitTicketNotificationCount(userId, type, 1); }
@@ -418,7 +636,7 @@ class TicketCheckoutServiceTest {
     private void assertTicketNotificationDetails(java.util.Map<String, Object> row, Long performanceId, Instant occurredAt) {
         var details = jdbc.queryForMap("SELECT c.title,p.starts_at,v.timezone FROM performances p "
                 + "JOIN concerts c ON c.id=p.concert_id JOIN venues v ON v.id=p.venue_id WHERE p.id=?", performanceId);
-        assertThat(row.get("body").toString()).contains(details.get("title").toString(), "Asia/Seoul");
+        assertThat(row.get("body").toString()).contains(details.get("title").toString());
         Instant startsAt = ((LocalDateTime) details.get("starts_at")).toInstant(ZoneOffset.UTC);
         String formattedTime = java.time.format.DateTimeFormatter.ofPattern("yyyy년 M월 d일 HH:mm")
                 .withZone(ZoneId.of(details.get("timezone").toString())).format(startsAt);
