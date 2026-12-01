@@ -13,7 +13,7 @@ prepare)
   owner=$(vip_owner_eni)
   if [[ $owner == None || -z $owner ]]; then aws ec2 assign-private-ip-addresses --network-interface-id $ENI --private-ip-addresses $VIP >/dev/null || die "assign failed"; log "assigned $VIP to $ENI"
   else [[ $owner == $ENI ]] || die "VIP already on $owner"; fi
-  hssh $P "ip -br addr show $DEV | grep -q ' $VIP/' || sudo ip addr add $VIP/$VIP_CIDR dev $DEV; printf 'network:\n  version: 2\n  ethernets:\n    $DEV:\n      addresses: [$VIP/$VIP_CIDR]\n' | sudo tee /etc/netplan/60-fanq-vip.yaml >/dev/null; sudo chmod 600 /etc/netplan/60-fanq-vip.yaml; sudo netplan generate && ip -br addr show $DEV"
+  os_vip_ensure $P && hssh $P "sudo netplan generate && ip -br addr show $DEV && ip route get 10.0.0.1"
   aws ec2 authorize-security-group-ingress --group-id $DB_SG --ip-permissions "IpProtocol=tcp,FromPort=3306,ToPort=3306,UserIdGroupPairs=[{GroupId=$DB_SG,Description=db-replication}]" >/dev/null 2>&1 && log "sg self 3306 added" || log "sg self 3306 exists or failed"
   [[ -s $REPL_PASS_FILE ]] || { umask 077; python3 -c 'import secrets;print(secrets.token_urlsafe(24))' > $REPL_PASS_FILE; }
   rsql $P "CREATE USER IF NOT EXISTS '$REPL_USER'@'10.0.%' IDENTIFIED BY '$(repl_pass)'; GRANT REPLICATION SLAVE ON *.* TO '$REPL_USER'@'10.0.%';" && log "repl user ready"
@@ -24,7 +24,7 @@ status)
   rsql $P "SELECT @@hostname, @@server_id, @@read_only, @@super_read_only, @@log_bin, @@gtid_mode, @@gtid_executed"
   ;;
 remove)
-  hssh $P "sudo ip addr del $VIP/$VIP_CIDR dev $DEV; sudo rm -f /etc/netplan/60-fanq-vip.yaml"
+  hssh $P "sudo ip addr del $VIP/32 dev $DEV 2>/dev/null; sudo ip addr del $VIP/20 dev $DEV 2>/dev/null; sudo rm -f /etc/netplan/60-fanq-vip.yaml"
   aws ec2 unassign-private-ip-addresses --network-interface-id $ENI --private-ip-addresses $VIP && log "unassigned $VIP"
   ;;
 *) echo "usage: vip.sh prepare|status|remove" >&2; exit 64 ;;
