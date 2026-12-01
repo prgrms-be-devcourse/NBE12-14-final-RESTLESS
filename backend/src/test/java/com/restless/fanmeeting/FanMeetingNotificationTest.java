@@ -68,8 +68,7 @@ class FanMeetingNotificationTest extends FanMeetingPromotionSupport {
         assertThat(row.get("event_key")).isEqualTo("FANMEETING_WON:" + order.orderId());
         assertThat(row.get("target_type")).isEqualTo("FAN_MEETING");
         assertThat(((Number) row.get("target_id")).longValue()).isEqualTo(order.eventId());
-        assertThat(((LocalDateTime) row.get("occurred_at")).toInstant(ZoneOffset.UTC))
-                .isEqualTo(issuedAt(order.orderId()));
+        assertOccurredAt(row, issuedAt(order.orderId()));
         String deadline = DateTimeFormatter.ofPattern("M월 d일 HH:mm")
                 .withZone(ZoneId.of("Asia/Seoul")).format(deadline(order.orderId()));
         assertThat(row.get("title")).isEqualTo("팬미팅에 당첨됐어요");
@@ -92,7 +91,7 @@ class FanMeetingNotificationTest extends FanMeetingPromotionSupport {
         assertThat(row.get("event_key")).isEqualTo("FANMEETING_PROMOTED:" + promotedOrder);
         assertThat(row.get("target_type")).isEqualTo("FAN_MEETING");
         assertThat(((Number) row.get("target_id")).longValue()).isEqualTo(eventId);
-        assertThat(((LocalDateTime) row.get("occurred_at")).toInstant(ZoneOffset.UTC)).isEqualTo(NOON);
+        assertOccurredAt(row, NOON);
         assertThat(row.get("title")).isEqualTo("예비에서 당첨으로 바뀌었어요");
         assertThat(row.get("body").toString()).contains("연말 팬미팅", "13:00");
     }
@@ -345,10 +344,14 @@ class FanMeetingNotificationTest extends FanMeetingPromotionSupport {
         assertThat(row.get("target_type")).isEqualTo("FAN_MEETING");
         assertThat(((Number) row.get("target_id")).longValue()).isEqualTo(order.eventId());
         if (occurredAt != null) {
-            // 주문 시각은 반올림, 알림 시각은 버림으로 저장돼 1마이크로초 다를 수 있다.
-            assertThat(((LocalDateTime) row.get("occurred_at")).toInstant(ZoneOffset.UTC))
-                    .isCloseTo(occurredAt, within(1, ChronoUnit.MICROS));
+            assertOccurredAt(row, occurredAt);
         }
+    }
+
+    /** 주문 시각은 반올림, 알림 시각은 버림으로 저장돼 1마이크로초 다를 수 있다. */
+    private static void assertOccurredAt(Map<String, Object> row, Instant expected) {
+        assertThat(((LocalDateTime) row.get("occurred_at")).toInstant(ZoneOffset.UTC))
+                .isCloseTo(expected, within(1, ChronoUnit.MICROS));
     }
 
     private Instant updatedAt(Long orderId) {
