@@ -1,7 +1,8 @@
 #!/bin/bash
 # 배포 중 데모 중단 재기 (#682).
 #   BASE_URL=https://<데모 주소> perf/asg/probe.sh <초> <출력.tsv>
-# 공개 목록 네 개(/api/drops, /api/auctions, /api/concerts, /api/fan-meetings)를 차례로 0.25초마다 부른다(목록 하나당 1초에 1번).
+# 공개 목록 네 개(/api/drops, /api/auctions, /api/concerts, /api/fan-meetings)를 차례로 부르고 요청 사이에 0.25초 쉰다.
+# 실제 간격은 응답 시간에 따라 다르다. 12-01 시험(#682)에서 평균 0.41초였다.
 # 줄마다 epoch ms, 경로, HTTP 상태, 걸린 시간(초)을 남기고, 끝에 200이 아닌 수를 경로별로 찍는다. 연결 실패는 상태 000이다.
 set -uo pipefail
 BASE=${BASE_URL:?BASE_URL is required}; SECS=${1:?seconds}; OUT=${2:?output tsv}

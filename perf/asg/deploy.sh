@@ -6,7 +6,7 @@
 # 3. instance refresh를 건다. 최소 정상 100%, 최대 200%라 새 서버가 먼저 뜨고, 수명 주기 훅 안 워밍업이 끝나 InService가 된 뒤에
 #    옛 서버를 내린다. 실패하면 AWS가 옛 판으로 되돌린다(AutoRollback). 대수가 0이면 판만 바뀌고 다음에 뜨는 서버부터 쓴다.
 # 4. 끝날 때까지 상태를 찍는다. 45분 안에 끝나지 않으면 되돌리기를 요청한다.
-# 용량 Lambda 일정이 켜져 있으면 배포 중 대수가 바뀔 수 있어 멈춘다(ALLOW_CAPACITY_SCHEDULE=1이면 계속).
+# 용량 Lambda 일정이 켜져 있으면 배포 중 대수가 바뀔 수 있어 멈춘다. SSM 일정에 15분 넘게 이어지는 freeze가 있거나 ALLOW_CAPACITY_SCHEDULE=1이면 계속한다.
 set -euo pipefail
 export AWS_PAGER="" AWS_REGION=${AWS_REGION:-ap-northeast-2}
 ASG=${ASG:-fanq-asg}; LT=${LT:-fanq-asg-lt}
@@ -33,9 +33,17 @@ busy=$(aws autoscaling describe-instance-refreshes --auto-scaling-group-name $AS
   --query "length(InstanceRefreshes[?contains(['Pending','InProgress','Cancelling','RollbackInProgress','Baking'], Status)])" --output text)
 [[ $busy == 0 ]] || { echo "an instance refresh is already running" >&2; exit 3; }
 sched=$(aws scheduler list-schedules --query "Schedules[?Name=='fanq-asg-capacity-tick'].State | [0]" --output text 2>/dev/null || echo unknown)
-[[ $sched != ENABLED || ${ALLOW_CAPACITY_SCHEDULE:-0} == 1 ]] || { echo "capacity schedule is ENABLED. ALLOW_CAPACITY_SCHEDULE=1 to deploy anyway" >&2; exit 3; }
-(( DESIRED * 2 <= MAX )) || log "warning: desired $DESIRED x 2 > max $MAX, the refresh replaces in smaller batches"
-log "asg $ASG version $CUR_VER desired $DESIRED min $MIN max $MAX capacity-schedule $sched"
+# 일정이 켜져 있어도 SSM 일정에 지금부터 15분 넘게 이어지는 freeze가 있으면 Lambda가 대수를 바꾸지 않으니 통과한다
+frozen=$(aws ssm get-parameter --name /fanq/asg/schedule --query Parameter.Value --output text 2>/dev/null | python3 -c '
+import datetime as d, json, sys
+try: f = json.load(sys.stdin).get("freeze", [])
+except Exception: f = []
+t = lambda s: d.datetime.fromisoformat(s.replace("Z", "+00:00"))
+now = d.datetime.now(d.timezone.utc)
+print(int(any(t(x["from"]) <= now and t(x["to"]) >= now + d.timedelta(minutes=15) for x in f)))' || echo 0)
+[[ $sched != ENABLED || $frozen == 1 || ${ALLOW_CAPACITY_SCHEDULE:-0} == 1 ]] || { echo "capacity schedule is ENABLED and no freeze covers the next 15 min. Add a freeze to /fanq/asg/schedule or ALLOW_CAPACITY_SCHEDULE=1" >&2; exit 3; }
+(( DESIRED * 2 <= MAX )) || log "warning: desired $DESIRED x 2 > max $MAX. Not tested: the refresh may replace fewer instances at a time"
+log "asg $ASG version $CUR_VER desired $DESIRED min $MIN max $MAX capacity-schedule $sched frozen $frozen"
 
 # 3. 새 시작 템플릿 판
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
