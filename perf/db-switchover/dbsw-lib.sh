@@ -7,15 +7,14 @@ SUBNET=${SUBNET:-subnet-0a6233b082c6ff5e2}          # 10.0.0.0/20, 2a. VIP는 �
 DB_SG=${DB_SG:-sg-0dc01858c0183395e}
 VIP=${VIP:-10.0.8.50}; DEV=${DEV:-ens5}
 # VIP는 두 DB OS에 /32로 늘 붙여 둔다(#728). 트래픽은 AWS ENI 할당이 정한다. /20이면 할당받지 않은 쪽 OS가
-# VIP를 나가는 연결의 출발 주소로 고를 수 있고 AWS가 그 패킷을 버린다
-VIP_CIDR=32
+# VIP를 나가는 연결의 출발 주소로 고를 수 있고 AWS가 그 패킷을 버린다. 접두어 길이는 os_vip_ensure에 /32로 고정한다
 
 KEY=${KEY:-$HOME/.ssh/fanq-keypair.pem}; KEY_NAME=${KEY_NAME:-fanq-keypair}
 REPL_USER=${REPL_USER:-repl}; REPL_PASS_FILE=${REPL_PASS_FILE:-$HOME/.fanq-repl}
 LOG=${LOG:-/dev/null}
 
 ms() { python3 -c 'import time;print(int(time.time()*1000))'; }
-log() { local m="$(ms) $*"; echo "[$(date +%T)] $*"; echo "$m" >> "$LOG"; }
+log() { local m; m="$(ms) $*"; echo "[$(date +%T)] $*"; echo "$m" >> "$LOG"; }
 die() { log "ERROR $*"; exit 1; }
 pub_of() { aws ec2 describe-instances --instance-ids $1 --query 'Reservations[0].Instances[0].PublicIpAddress' --output text; }
 priv_of() { aws ec2 describe-instances --instance-ids $1 --query 'Reservations[0].Instances[0].PrivateIpAddress' --output text; }
