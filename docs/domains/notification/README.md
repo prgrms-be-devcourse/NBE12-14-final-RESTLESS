@@ -1,6 +1,6 @@
 # 알림
 
-> 관련 코드: `backend/src/main/java/com/restless/notification/`, `AuctionNotificationListener`, `CreditRefundNotificationListener`, `frontend/src/components/NotificationBell.tsx`, `frontend/src/app/(main)/me/notifications/`
+> 관련 코드: `backend/src/main/java/com/restless/notification/`, `AuctionNotificationListener`, `CreditRefundNotificationListener`, `FanMeetingNotificationListener`, `FanMeetingNotificationAdapter`, `frontend/src/components/NotificationBell.tsx`, `frontend/src/app/(main)/me/notifications/`
 >
 > 상태: 구현 (2026-11-30, #626)
 
@@ -13,7 +13,7 @@
 | 도메인 | 상태 |
 |---|---|
 | 경매, 크레딧 | 구현 (#626) |
-| 팬미팅 | 진행 중 (#683) |
+| 팬미팅 | 구현 (#683) |
 | 티켓팅, 드롭 | 예정 (#684, #685) |
 
 회원이 화면에서 바로 본 결과(결제 완료, 포기)는 알리지 않는다. 결제가 "확인 중"이었다가 나중에 확정·실패한 경우는 알린다. 이메일, 푸시, 알림용 SSE, 관심 경매의 시작·마감, 응모 탈락, 기한 임박 알림은 범위 밖이다.
@@ -40,6 +40,7 @@
 | `FANMEETING_PAYMENT_FAILED` | 당첨자 | 확인 중이던 결제가 실패, 기한이 남아 다시 결제 가능 | `FANMEETING_PAYMENT_FAILED:<결제 ID>` |
 | `FANMEETING_REFUNDED` | 당첨자 | 늦은 승인·금액 불일치로 확정하지 못한 결제의 자동 환불 완료 | `FANMEETING_REFUNDED:<주문 ID>` |
 
+- 무료 행사의 당첨·승격 본문은 결제 대신 참가 확정을 안내한다.
 - 확인 중이던 결제가 기한이 지난 뒤 실패하면 `FANMEETING_EXPIRED`만 보낸다.
 - 늦은 승인·금액 불일치로 거절한 때는 알리지 않고 환불이 끝났을 때 한 번 알린다.
 - 포기와 주문 상태를 바꾸지 않는 환불(현재 시도가 아닌 승인)은 알리지 않는다.
@@ -53,7 +54,7 @@
 | 읽음 | 알림함에서 항목을 누르거나 "모두 읽음"을 누를 때. 되돌리지 않는다 |
 | 보관 | 생긴 지 90일이 지나면 읽음과 상관없이 지운다. 매일 03:00(KST) |
 | 유실 | 허용한다. 알림 실패가 입찰, 낙찰, 추첨, 결제, 환불을 되돌리지 않는다 |
-| 여러 명에게 보내기 | 한 사건의 받는 사람이 여러 명이면 **대기열에는 작업 하나만** 넣고 그 작업이 한 명씩 차례로 저장한다. 한 명의 저장이 실패해도 다음 사람을 계속 저장하고, 실패한 사람마다 로그와 메트릭을 남긴다 |
+| 여러 명에게 보내기 | 한 사건의 받는 사람이 여러 명이면 **대기열에는 작업 하나만** 넣고 그 작업이 한 명씩 차례로 저장한다. 한 명의 저장이 실패해도 다음 사람을 계속 저장하고, 실패한 사람마다 로그와 메트릭을 남긴다. 대기열이 차서 작업을 버리면 받는 사람 수만큼 센다 |
 
 ## 4. 화면
 
@@ -117,7 +118,9 @@
 | 사건별 받는 사람·종류, 롤백, 누락 쿼리, 연결 풀 2개에서 동시 입찰 | `AuctionNotificationEventTest`, `CreditRefundNotificationEventTest` |
 | 저장이 실패해도 입찰·종료·환불은 성공 | `AuctionNotificationFailureTest`, `CreditRefundNotificationEventTest` |
 | 묶기, 순서 뒤바뀜, 같은 회원·여러 회원 동시 저장과 읽음, 모두 읽음이 이웃 회원을 막지 않음, UTC, 메트릭 | `NotificationWriterConcurrencyTest` |
-| 대기열 초과 | `NotificationDispatcherTest` |
+| 팬미팅 사건별 알림과 알림이 없어야 하는 경우, 롤백, 저장 실패, 누락 쿼리 | `FanMeetingNotificationTest` |
+| 당첨자가 대기열보다 많아도 전원 저장 | `FanMeetingNotificationBatchTest` |
+| 대기열 초과, 여러 명 저장 중 일부 실패 | `NotificationDispatcherTest` |
 | 권한, 정렬, 페이지 | `NotificationApiTest` |
 | 90일 경계와 묶음 삭제 | `NotificationCleanupTest` |
 
