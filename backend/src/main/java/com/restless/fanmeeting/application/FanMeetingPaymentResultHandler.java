@@ -19,10 +19,10 @@ import com.restless.payment.domain.PaymentRefundKind;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
-import org.springframework.context.ApplicationEventPublisher;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -108,7 +108,7 @@ public class FanMeetingPaymentResultHandler implements PaymentResultHandler {
         if (wasReview) {
             eventsPublisher.publishEvent(new FanMeetingOrderResultEvent(
                     FanMeetingOrderResultEvent.Result.PAYMENT_CONFIRMED, order.getEventId(), order.getId(),
-                    order.getUserId(), payment.paymentId(), payment.approvedAt()));
+                    order.getUserId(), payment.paymentId(), now));
         }
         return ApprovalDecision.accept();
     }
@@ -161,8 +161,8 @@ public class FanMeetingPaymentResultHandler implements PaymentResultHandler {
                     orderId, refund.paymentId(), refund.kind());
             return;
         }
-        Instant now = clock.instant();
         Optional<Locked> found = lock(orderId);
+        Instant now = clock.instant();
         boolean refunded = found.map(locked -> locked.order().completeRefund(refund.paymentId(), now)).orElse(false);
         if (refunded) {
             FanMeetingOrder order = found.orElseThrow().order();

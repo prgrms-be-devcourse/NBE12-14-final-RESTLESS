@@ -45,7 +45,7 @@ class FanMeetingNotificationBatchTest extends FanMeetingApiSupport {
         Instant issuedAt = Instant.now();
         List<NotificationRequest> batch = java.util.stream.IntStream.range(0, recipients).mapToObj(index ->
                 new NotificationRequest("WINNER", eventId, (long) index + 1, users.get(index),
-                        issuedAt.plus(Duration.ofHours(1)), issuedAt)).toList();
+                        issuedAt.plus(Duration.ofHours(1)), issuedAt, false)).toList();
         double rejectedBefore = meters.counter("notification.failure", "stage", "rejected").count();
         requests.request(batch);
 
