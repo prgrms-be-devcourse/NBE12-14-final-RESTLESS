@@ -37,8 +37,8 @@ import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Isolation;
@@ -379,12 +379,10 @@ public class TicketPaymentService {
         OrderView order = validateOrder(reservation, orders.find(reservation.getOrderId()));
         if (reservation.getStatus() == TicketReservationStatus.REFUND_RECONCILING && order.status() == OrderStatus.REFUND_REVIEW) return;
         if (order.status() != OrderStatus.REFUND_PENDING) throw new IllegalStateException("환불 대기 주문이 아닙니다.");
-        boolean reconciling = reservation.getStatus() == TicketReservationStatus.REFUND_PENDING;
         Instant now = databaseNow();
         reservation.rejectRefund(refund.paymentId());
         orders.changeStatus(order.orderId(), OrderStatus.REFUND_REVIEW);
-        if (reconciling) publishResult(TicketReservationResultEvent.Result.REFUND_REJECTED, reservation,
-                refund.paymentId(), false, now);
+        publishResult(TicketReservationResultEvent.Result.REFUND_REJECTED, reservation, refund.paymentId(), false, now);
     }
 
     private void completeCustomerRefund(Long reservationId, RefundContext refund) {
