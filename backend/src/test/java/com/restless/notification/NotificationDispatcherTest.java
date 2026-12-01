@@ -6,11 +6,11 @@ import com.restless.notification.application.NotificationDispatcher;
 import com.restless.notification.application.NotificationExecutor;
 import com.restless.notification.application.NotificationMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 class NotificationDispatcherTest {
@@ -37,6 +37,35 @@ class NotificationDispatcherTest {
             assertThat(registry.get("notification.failure").tag("stage", "save").counter().count()).isEqualTo(1);
             assertThat(registry.get("notification.failure").tag("stage", "rejected").counter().count()).isZero();
         } finally {
+            executor.shutdown();
+            registry.close();
+        }
+    }
+
+    @Test
+    void 대기열이_차서_버린_여러_명_작업은_받는_사람_수만큼_센다() throws Exception {
+        NotificationExecutor executor = new NotificationExecutor(1, 1, "notification-batch-reject-test-");
+        var registry = new SimpleMeterRegistry();
+        var dispatcher = new NotificationDispatcher(executor, new NotificationMetrics(executor, registry));
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger saved = new AtomicInteger();
+        try {
+            dispatcher.submit("running", () -> {
+                started.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            dispatcher.submit("queued", () -> { });
+            dispatcher.submitMany(List.of(1, 2, 3), id -> "order:" + id, id -> saved.incrementAndGet());
+            assertThat(registry.get("notification.failure").tag("stage", "rejected").counter().count()).isEqualTo(3);
+            assertThat(saved).hasValue(0);
+        } finally {
+            release.countDown();
             executor.shutdown();
             registry.close();
         }
