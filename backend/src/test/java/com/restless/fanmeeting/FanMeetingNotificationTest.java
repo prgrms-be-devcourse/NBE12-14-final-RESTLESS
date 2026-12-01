@@ -1,6 +1,7 @@
 package com.restless.fanmeeting;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
@@ -19,6 +20,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.nio.charset.StandardCharsets;
@@ -343,8 +345,9 @@ class FanMeetingNotificationTest extends FanMeetingPromotionSupport {
         assertThat(row.get("target_type")).isEqualTo("FAN_MEETING");
         assertThat(((Number) row.get("target_id")).longValue()).isEqualTo(order.eventId());
         if (occurredAt != null) {
+            // 주문 시각은 반올림, 알림 시각은 버림으로 저장돼 1마이크로초 다를 수 있다.
             assertThat(((LocalDateTime) row.get("occurred_at")).toInstant(ZoneOffset.UTC))
-                    .isEqualTo(occurredAt.truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+                    .isCloseTo(occurredAt, within(1, ChronoUnit.MICROS));
         }
     }
 
