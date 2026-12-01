@@ -41,7 +41,7 @@ public interface DropReservationRepository extends JpaRepository<DropReservation
     List<Long> findExpiryCandidates(Instant now, Pageable page);
 
     /** 취소 알림 수신자를 점유 기본 키 순으로 잠금 없이 페이지 조회한다. */
-    @Query("select new com.restless.drop.infrastructure.DropNotificationRecipient(r.id, r.userId, r.orderId, r.updatedAt) "
+    @Query("select new com.restless.drop.infrastructure.DropNotificationRecipient(r.id, r.userId, r.orderId) "
             + "from DropReservation r where r.dropId = :dropId "
             + "and r.status = com.restless.drop.domain.DropReservationStatus.CONFIRMED "
             + "and r.id > :afterId order by r.id")

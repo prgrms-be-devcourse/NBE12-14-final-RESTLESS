@@ -13,6 +13,7 @@ import com.restless.payment.domain.PayableType;
 import com.restless.payment.domain.PaymentRefundKind;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -205,10 +206,7 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
                 anomaly(payableId);
                 return;
             }
-            if (!reservation.restore(refund.paymentId(), now)) {
-                anomaly(payableId);
-                return;
-            }
+            reservation.restore(refund.paymentId(), now);
             settlement.restore(reservation);
             publish(DropReservationResultEvent.Result.REFUNDED, reservation, refund.paymentId(), false, now);
             count("refunded", "restored");
@@ -240,7 +238,7 @@ public class DropPaymentResultHandler implements PaymentResultHandler {
     }
 
     private void publish(DropReservationResultEvent.Result result, DropReservation reservation, Long paymentId,
-                         boolean retryable, java.time.Instant occurredAt) {
+                         boolean retryable, Instant occurredAt) {
         events.publishEvent(new DropReservationResultEvent(result, reservation.getId(), reservation.getDropId(),
                 reservation.getOrderId(), reservation.getUserId(), paymentId, retryable, occurredAt));
     }

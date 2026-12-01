@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.Pageable;
 
 class DropNotificationListenerTest {
@@ -58,7 +59,7 @@ class DropNotificationListenerTest {
             long after = invocation.getArgument(1);
             int size = ((Pageable) invocation.getArgument(2)).getPageSize();
             return LongStream.rangeClosed(1, 2_000).filter(id -> id > after).limit(size)
-                    .mapToObj(id -> new DropNotificationRecipient(id, id, id, Instant.EPOCH)).toList();
+                    .mapToObj(id -> new DropNotificationRecipient(id, id, id)).toList();
         });
         when(orders.find(anyLong())).thenAnswer(invocation -> {
             long id = invocation.getArgument(0);
@@ -85,8 +86,8 @@ class DropNotificationListenerTest {
         when(reservations.findNotificationRecipients(eq(8L), anyLong(), any(Pageable.class))).thenAnswer(invocation -> {
             long after = invocation.getArgument(1);
             if (after == 0L) return List.of(
-                    new DropNotificationRecipient(1L, 101L, 201L, Instant.EPOCH),
-                    new DropNotificationRecipient(2L, 102L, 202L, Instant.EPOCH));
+                    new DropNotificationRecipient(1L, 101L, 201L),
+                    new DropNotificationRecipient(2L, 102L, 202L));
             throw new IllegalStateException("다음 쪽 조회 실패");
         });
         when(orders.find(anyLong())).thenAnswer(invocation -> Optional.of(order((Long) invocation.getArgument(0), OrderStatus.PAID)));
@@ -98,6 +99,41 @@ class DropNotificationListenerTest {
         verify(drops, times(2)).findById(8L);
         assertThat(failure("save")).isEqualTo(2); // 첫 제목 조회와 다음 쪽 조회가 각각 한 번 실패
         assertThat(failure("rejected")).isZero();
+    }
+
+    @Test
+    void 결과_알림은_점유가_아닌_주문을_대상으로_구매자에게_저장한다() {
+        Drop drop = drop("한정 상품");
+        when(drops.findById(9L)).thenReturn(Optional.of(drop));
+
+        listener.onReservationResult(new DropReservationResultEvent(DropReservationResultEvent.Result.PAYMENT_CONFIRMED,
+                11L, 9L, 22L, 33L, 44L, false, Instant.EPOCH));
+        executor.shutdown();
+
+        ArgumentCaptor<NotificationRequest> saved = ArgumentCaptor.forClass(NotificationRequest.class);
+        verify(writer).save(saved.capture());
+        assertThat(saved.getValue().userId()).isEqualTo(33L);
+        assertThat(saved.getValue().targetType()).isEqualTo("ORDER");
+        assertThat(saved.getValue().targetId()).isEqualTo(22L);
+        assertThat(saved.getValue().eventKey()).isEqualTo("DROP_PAYMENT_CONFIRMED:44");
+    }
+
+    @Test
+    void 취소_알림도_점유가_아닌_주문을_대상으로_구매자에게_저장한다() {
+        Drop drop = drop("한정 상품");
+        when(drops.findById(9L)).thenReturn(Optional.of(drop));
+        when(reservations.findNotificationRecipients(eq(9L), anyLong(), any(Pageable.class)))
+                .thenReturn(List.of(new DropNotificationRecipient(11L, 33L, 22L))).thenReturn(List.of());
+        when(orders.find(22L)).thenReturn(Optional.of(order(22L, OrderStatus.PAID)));
+
+        listener.onCancelled(new DropCancelledEvent(9L, Instant.EPOCH));
+        executor.shutdown();
+
+        ArgumentCaptor<NotificationRequest> saved = ArgumentCaptor.forClass(NotificationRequest.class);
+        verify(writer).save(saved.capture());
+        assertThat(saved.getValue().userId()).isEqualTo(33L);
+        assertThat(saved.getValue().targetId()).isEqualTo(22L);
+        assertThat(saved.getValue().eventKey()).isEqualTo("DROP_CANCELLED:11");
     }
 
     private double failure(String stage) {

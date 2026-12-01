@@ -30,6 +30,8 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.data.domain.PageRequest;
 
@@ -44,7 +46,7 @@ class DropPaymentLifecycleIntegrationTest {
     @Autowired DropAdminService admin;
     @Autowired DropReservationService holds;
     @Autowired DropPaymentResultHandler handler;
-    // The same spy as the rollback recovery test, so both tests share one Spring context. It is never stubbed here.
+    // The same spies as the rollback recovery test, so both tests share one Spring context. Settlement is never stubbed here.
     @MockitoSpyBean DropReservationSettlement settlement;
     @Autowired DropReservationLifecycleService lifecycle;
     @Autowired DropReservationExpiryJob job;
@@ -206,7 +208,7 @@ class DropPaymentLifecycleIntegrationTest {
         var before = meters.counter("drop.payment.result", "event", "approved", "result", "confirmed").count();
         assertThatIllegalStateException().isThrownBy(() -> tx(() -> {
             handler.onApproved(reservation, approval(101, 39000));
-            throw new IllegalStateException("caller failed before commit");
+            return failBeforeCommit();
         }));
         assertThat(status()).isEqualTo("RECONCILING");
         assertThat(orderStatus()).isEqualTo("PAYMENT_REVIEW");
@@ -280,13 +282,14 @@ class DropPaymentLifecycleIntegrationTest {
     }
 
     @Test
-    void 기한이_지난_확인중_실패는_알림이_없고_취소된_드롭의_확인은_취소_알림만_낸다() throws Exception {
+    void 기한이_지난_확인중_실패는_재결제_문구없이_알리고_취소된_드롭의_확인은_취소_알림만_낸다() throws Exception {
         begin(211);
         tx(() -> { handler.onUnknown(reservation, attempt(211)); return null; });
         clock.now = now.plusSeconds(300);
         tx(() -> { handler.onFailed(reservation, attempt(211)); return null; });
-        drainNotifications();
-        assertThat(notificationCount(user, "DROP_PAYMENT_FAILED")).isZero();
+        awaitType("DROP_PAYMENT_FAILED", 1);
+        assertNotification("DROP_PAYMENT_FAILED", "DROP_PAYMENT_FAILED:211", now.plusSeconds(300), "구매가 완료되지 않았어요");
+        assertThat(notificationBody("DROP_PAYMENT_FAILED", "DROP_PAYMENT_FAILED:211", order)).doesNotContain("다시 결제");
 
         clock.now = now;
         var late = newHold();
@@ -299,7 +302,8 @@ class DropPaymentLifecycleIntegrationTest {
         assertThat(tx(() -> handler.onApproved(late.reservationId(), approval(212, 39000))).accepted()).isTrue();
         awaitType("DROP_CANCELLED", 1);
         assertThat(notificationCount(user, "DROP_PAYMENT_CONFIRMED")).isZero();
-        assertNotificationFor("DROP_CANCELLED", "DROP_CANCELLED:" + late.reservationId(), late.orderId(), now, "상품");
+        assertNotificationFor("DROP_CANCELLED", "DROP_CANCELLED:" + late.reservationId(), late.orderId(), now,
+                "판매 취소로 환불이 진행돼요");
     }
 
     @Test
@@ -309,14 +313,14 @@ class DropPaymentLifecycleIntegrationTest {
         jdbc.update("UPDATE users SET role = 'ADMIN' WHERE id = ?", user);
         assertThatIllegalStateException().isThrownBy(() -> tx(() -> {
             admin.cancelAsOrganizer(user, drop);
-            throw new IllegalStateException("cancel caller rolled back");
+            return failBeforeCommit();
         }));
         drainNotifications();
         assertThat(notificationCount(user, "DROP_CANCELLED")).isZero();
         assertThat(jdbc.queryForObject("SELECT status FROM drops WHERE id = ?", String.class, drop)).isEqualTo("SCHEDULED");
         admin.cancelAsOrganizer(user, drop);
         awaitType("DROP_CANCELLED", 1);
-        assertNotification("DROP_CANCELLED", "DROP_CANCELLED:" + reservation, now, "상품");
+        assertNotification("DROP_CANCELLED", "DROP_CANCELLED:" + reservation, now, "판매 취소로 환불이 진행돼요");
         assertThatThrownBy(() -> admin.cancelAsOrganizer(user, drop)).isInstanceOf(BusinessException.class);
         drainNotifications();
         assertThat(notificationCount(user, "DROP_CANCELLED")).isEqualTo(1);
@@ -336,7 +340,7 @@ class DropPaymentLifecycleIntegrationTest {
         tx(() -> handler.onRefundRequesting(reservation, customerRefund));
         assertThatIllegalStateException().isThrownBy(() -> tx(() -> {
             handler.onRefunded(reservation, customerRefund);
-            throw new IllegalStateException("refund caller rolled back");
+            return failBeforeCommit();
         }));
         assertThat(status()).isEqualTo("CONFIRMED");
         assertThat(orderStatus()).isEqualTo("REFUND_PENDING");
@@ -547,8 +551,8 @@ class DropPaymentLifecycleIntegrationTest {
         drainNotifications();
         tx(() -> { handler.onFailed(reservation, attempt(242)); return null; });
         awaitType("DROP_PAYMENT_FAILED", 1);
-        assertNotification("DROP_PAYMENT_FAILED", "DROP_PAYMENT_FAILED:242", now, "환불 결과를 기다려 주세요");
-        assertThat(notificationBody("DROP_PAYMENT_FAILED", "DROP_PAYMENT_FAILED:242", order)).doesNotContain("다시 결제");
+        assertNotification("DROP_PAYMENT_FAILED", "DROP_PAYMENT_FAILED:242", now, "판매가 취소되어 구매가 완료되지 않았어요");
+        assertThat(notificationBody("DROP_PAYMENT_FAILED", "DROP_PAYMENT_FAILED:242", order)).doesNotContain("다시 결제").doesNotContain("환불");
     }
 
     @Test
@@ -567,6 +571,16 @@ class DropPaymentLifecycleIntegrationTest {
 
     private void beginFor(long reservationId, long paymentId) {
         assertThat(tx(() -> handler.onApprovalStarting(reservationId, attempt(paymentId))).accepted()).isTrue();
+    }
+
+    /** 리스너의 커밋 전 단계까지 지난 뒤 실패시킨다. 커밋 전에 알림을 넘기면 롤백한 사건이 저장된다. */
+    private static Object failBeforeCommit() {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void beforeCommit(boolean readOnly) {
+                throw new IllegalStateException("caller failed before commit");
+            }
+        });
+        return null;
     }
 
     private Long createUser() {
