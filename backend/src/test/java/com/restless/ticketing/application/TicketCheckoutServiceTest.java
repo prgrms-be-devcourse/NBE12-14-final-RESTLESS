@@ -1641,6 +1641,7 @@ class TicketCheckoutServiceTest {
             var payment = commonPayments.prepare(new PreparePaymentCommand(fixture.firstUserId(), PayableType.TICKET, reservation.reservationId(), "customer-before-concert-delete"));
             fakePg.willApprove(payment.pgOrderId());
             commonPayments.confirm(new ConfirmPaymentCommand(fixture.firstUserId(), "customer-before-delete-confirm", payment.pgOrderId(), payment.amount()));
+            setPerformanceWithinFullRefundWindow();
             commonRefunds.refund(new RefundPaymentCommand(fixture.firstUserId(), payment.paymentId(), "customer-before-delete-refund", "cancel"));
             jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
             Long concertId = jdbc.queryForObject("SELECT concert_id FROM performances WHERE id=?", Long.class, fixture.performanceId());
@@ -1870,10 +1871,23 @@ class TicketCheckoutServiceTest {
             Long id = accepted.reservation().reservationId();
             assertThat(paymentTransaction(() -> paymentService.onApproved(id, approved(accepted))))
                     .isEqualTo(ApprovalDecision.accept());
+            setPerformanceWithinFullRefundWindow();
             var refund = new RefundContext(accepted.attempt().paymentId(), PaymentRefundKind.CUSTOMER_REFUND);
             assertThat(paymentTransaction(() -> paymentService.requestCustomerRefund(id, refund)))
                     .isEqualTo(ApprovalDecision.accept());
             return accepted;
+        }
+
+        private void setPerformanceWithinFullRefundWindow() {
+            Instant now = databaseNow();
+            ZoneId venueZone = ZoneId.of(jdbc.queryForObject(
+                    "SELECT v.timezone FROM performances p JOIN venues v ON v.id=p.venue_id WHERE p.id=?",
+                    String.class, fixture.performanceId()));
+            LocalDate performanceDate = now.atZone(venueZone).toLocalDate().plusDays(7);
+            Instant startsAt = performanceDate.atTime(20, 0).atZone(venueZone).toInstant();
+            Instant bookingClosesAt = performanceDate.minusDays(1).atTime(17, 0).atZone(venueZone).toInstant();
+            jdbc.update("UPDATE performances SET starts_at=?, booking_closes_at=? WHERE id=?",
+                    Timestamp.from(startsAt), Timestamp.from(bookingClosesAt), fixture.performanceId());
         }
 
         private List<Object> refundSnapshot(AcceptedReservation accepted) {
@@ -1897,6 +1911,7 @@ class TicketCheckoutServiceTest {
             fakePg.willApprove(payment.pgOrderId());
             commonPayments.confirm(new ConfirmPaymentCommand(fixture.firstUserId(), "customer-key-" + payment.paymentId(),
                     payment.pgOrderId(), payment.amount()));
+            setPerformanceWithinFullRefundWindow();
             doAnswer(invocation -> {
                 assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
                 if (outcome.equals("REJECTED")) return new PgCancelResult.Rejected("CANCEL_REJECTED", "rejected");
