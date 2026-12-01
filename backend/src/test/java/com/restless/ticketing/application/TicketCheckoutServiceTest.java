@@ -116,6 +116,7 @@ class TicketCheckoutServiceTest {
     @MockitoSpyBean TicketRepository tickets;
     @MockitoSpyBean SeatHoldRepository holds;
     @MockitoSpyBean TicketPurchaseLimitRepository limits;
+    @MockitoSpyBean com.restless.concert.infrastructure.PerformanceRepository performances;
     private Fixture fixture;
 
     @BeforeEach
@@ -492,7 +493,12 @@ class TicketCheckoutServiceTest {
             var attempt = new PaymentAttemptContext(9101L, databaseNow());
             var firstOperationReachedCommit = new CountDownLatch(1);
             var allowFirstCommit = new CountDownLatch(1);
-            var followerStarted = new CountDownLatch(1);
+            var followerLockLookupReached = new CountDownLatch(1);
+            var observeFollowerLockLookup = new AtomicBoolean(false);
+            doAnswer(invocation -> {
+                if (observeFollowerLockLookup.compareAndSet(true, false)) followerLockLookupReached.countDown();
+                return callOriginal(invocation);
+            }).when(limits).findByUserIdAndPerformanceId(fixture.firstUserId(), fixture.performanceId());
             var pool = Executors.newFixedThreadPool(2);
             var transaction = new TransactionTemplate(transactionManager);
             try {
@@ -506,8 +512,8 @@ class TicketCheckoutServiceTest {
                         return null;
                     }));
                     await(firstOperationReachedCommit);
+                    observeFollowerLockLookup.set(true);
                     follower = pool.submit(() -> {
-                        followerStarted.countDown();
                         return paymentTransaction(() -> paymentService.onApprovalStarting(reservation.reservationId(), attempt));
                     });
                 } else {
@@ -518,14 +524,14 @@ class TicketCheckoutServiceTest {
                         return decision;
                     }));
                     await(firstOperationReachedCommit);
+                    observeFollowerLockLookup.set(true);
                     follower = pool.submit(() -> {
-                        followerStarted.countDown();
                         organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
                         return null;
                     });
                 }
 
-                await(followerStarted);
+                await(followerLockLookupReached);
                 assertThatThrownBy(() -> follower.get(300, TimeUnit.MILLISECONDS))
                         .isInstanceOf(java.util.concurrent.TimeoutException.class);
                 allowFirstCommit.countDown();
@@ -936,7 +942,16 @@ class TicketCheckoutServiceTest {
             jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
             var firstOperationReachedCommit = new CountDownLatch(1);
             var allowFirstCommit = new CountDownLatch(1);
-            var followerStarted = new CountDownLatch(1);
+            var followerPerformanceLockLookupReached = new CountDownLatch(1);
+            var observeFollowerPerformanceLockLookup = new AtomicBoolean(false);
+            doAnswer(invocation -> {
+                if (observeFollowerPerformanceLockLookup.compareAndSet(true, false)) followerPerformanceLockLookupReached.countDown();
+                return callOriginal(invocation);
+            }).when(performances).findLockedById(fixture.performanceId());
+            doAnswer(invocation -> {
+                if (observeFollowerPerformanceLockLookup.compareAndSet(true, false)) followerPerformanceLockLookupReached.countDown();
+                return callOriginal(invocation);
+            }).when(performances).findSharedForExistingReservation(fixture.performanceId());
             var pool = Executors.newFixedThreadPool(2);
             var transaction = new TransactionTemplate(transactionManager);
             try {
@@ -950,8 +965,8 @@ class TicketCheckoutServiceTest {
                         return null;
                     }));
                     await(firstOperationReachedCommit);
+                    observeFollowerPerformanceLockLookup.set(true);
                     follower = pool.submit(() -> {
-                        followerStarted.countDown();
                         return paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted)));
                     });
                 } else {
@@ -962,14 +977,14 @@ class TicketCheckoutServiceTest {
                         return decision;
                     }));
                     await(firstOperationReachedCommit);
+                    observeFollowerPerformanceLockLookup.set(true);
                     follower = pool.submit(() -> {
-                        followerStarted.countDown();
                         organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
                         return null;
                     });
                 }
 
-                await(followerStarted);
+                await(followerPerformanceLockLookupReached);
                 assertThatThrownBy(() -> follower.get(300, TimeUnit.MILLISECONDS))
                         .isInstanceOf(java.util.concurrent.TimeoutException.class);
                 allowFirstCommit.countDown();
