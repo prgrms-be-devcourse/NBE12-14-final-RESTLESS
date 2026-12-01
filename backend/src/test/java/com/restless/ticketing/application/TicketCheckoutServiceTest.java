@@ -482,6 +482,70 @@ class TicketCheckoutServiceTest {
             }
         }
 
+        @ParameterizedTest(name = "{displayName} [취소 선행={0}]")
+        @ValueSource(booleans = {true, false})
+        @DisplayName("취소와 승인 시작의 잠금 순서를 양쪽으로 고정해 결과를 검증한다")
+        void organizerCancellationAndApprovalStartAreSerializedInBothOrders(boolean cancellationFirst) throws Exception {
+            var reservation = reserve();
+            checkout(reservation);
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            var attempt = new PaymentAttemptContext(9101L, databaseNow());
+            var firstOperationReachedCommit = new CountDownLatch(1);
+            var allowFirstCommit = new CountDownLatch(1);
+            var followerStarted = new CountDownLatch(1);
+            var pool = Executors.newFixedThreadPool(2);
+            var transaction = new TransactionTemplate(transactionManager);
+            try {
+                Future<?> first;
+                Future<?> follower;
+                if (cancellationFirst) {
+                    first = pool.submit(() -> transaction.execute(status -> {
+                        organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+                        firstOperationReachedCommit.countDown();
+                        awaitUnchecked(allowFirstCommit);
+                        return null;
+                    }));
+                    await(firstOperationReachedCommit);
+                    follower = pool.submit(() -> {
+                        followerStarted.countDown();
+                        return paymentTransaction(() -> paymentService.onApprovalStarting(reservation.reservationId(), attempt));
+                    });
+                } else {
+                    first = pool.submit(() -> transaction.execute(status -> {
+                        var decision = paymentService.onApprovalStarting(reservation.reservationId(), attempt);
+                        firstOperationReachedCommit.countDown();
+                        awaitUnchecked(allowFirstCommit);
+                        return decision;
+                    }));
+                    await(firstOperationReachedCommit);
+                    follower = pool.submit(() -> {
+                        followerStarted.countDown();
+                        organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+                        return null;
+                    });
+                }
+
+                await(followerStarted);
+                assertThatThrownBy(() -> follower.get(300, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(java.util.concurrent.TimeoutException.class);
+                allowFirstCommit.countDown();
+
+                Object firstResult = first.get(20, TimeUnit.SECONDS);
+                Object followerResult = follower.get(20, TimeUnit.SECONDS);
+                ApprovalDecision decision = cancellationFirst
+                        ? (ApprovalDecision) followerResult : (ApprovalDecision) firstResult;
+                assertThat(decision).isEqualTo(cancellationFirst
+                        ? ApprovalDecision.reject("TICKET_ORGANIZER_CANCELLED") : ApprovalDecision.accept());
+                assertThat(instantColumn("organizer_cancelled_at", reservation.reservationId())).isNotNull();
+                assertThat(jdbc.queryForObject("SELECT payment_result_pending FROM ticket_reservations WHERE id=?",
+                        Boolean.class, reservation.reservationId())).isEqualTo(!cancellationFirst);
+            } finally {
+                allowFirstCommit.countDown();
+                pool.shutdownNow();
+                assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+            }
+        }
+
         @Test
         @DisplayName("주최 취소 전에 checkout했어도 취소 뒤 시작하는 새 승인은 거절한다")
         void organizerCancellationRejectsNewApprovalAttempt() {
@@ -832,13 +896,12 @@ class TicketCheckoutServiceTest {
             var accepted = acceptStart();
             assertThat(paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted))))
                     .isEqualTo(ApprovalDecision.accept());
+            var before = organizerCancellationSnapshot(accepted.reservation().reservationId());
             jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
             doAnswer(invocation -> { callOriginal(invocation); entityManager.flush(); throw new InjectedFailure(); })
                     .when((TicketOrganizerCancellation) AopTestUtils.getUltimateTargetObject(organizerCancellation)).cancelReservations(any(), any());
             assertThatThrownBy(() -> organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId())).isInstanceOf(InjectedFailure.class);
-            assertThat(jdbc.queryForObject("SELECT status FROM performances WHERE id=?", String.class, fixture.performanceId())).isEqualTo("SCHEDULED");
-            assertThat(jdbc.queryForObject("SELECT organizer_cancelled_at IS NULL FROM ticket_reservations WHERE id=?", Boolean.class, accepted.reservation().reservationId())).isTrue();
-            assertThat(issued(accepted)).hasSize(2).allSatisfy(t -> assertThat(t.getStatus()).isEqualTo("ISSUED"));
+            assertThat(organizerCancellationSnapshot(accepted.reservation().reservationId())).isEqualTo(before);
         }
 
         @Test
@@ -861,6 +924,67 @@ class TicketCheckoutServiceTest {
                 assertThat(issued(accepted)).hasSize(2).allSatisfy(t -> assertThat(t.getStatus()).isEqualTo("CANCELLED"));
             } finally {
                 start.countDown(); pool.shutdownNow();
+                assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+            }
+        }
+
+        @ParameterizedTest(name = "{displayName} [취소 선행={0}]")
+        @ValueSource(booleans = {true, false})
+        @DisplayName("취소와 이미 수락된 승인 결과의 잠금 순서를 양쪽으로 고정한다")
+        void organizerCancellationAndAcceptedApprovalAreSerializedInBothOrders(boolean cancellationFirst) throws Exception {
+            var accepted = acceptStart();
+            jdbc.update("UPDATE users SET role='ORGANIZER' WHERE id=?", fixture.firstUserId());
+            var firstOperationReachedCommit = new CountDownLatch(1);
+            var allowFirstCommit = new CountDownLatch(1);
+            var followerStarted = new CountDownLatch(1);
+            var pool = Executors.newFixedThreadPool(2);
+            var transaction = new TransactionTemplate(transactionManager);
+            try {
+                Future<?> first;
+                Future<?> follower;
+                if (cancellationFirst) {
+                    first = pool.submit(() -> transaction.execute(status -> {
+                        organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+                        firstOperationReachedCommit.countDown();
+                        awaitUnchecked(allowFirstCommit);
+                        return null;
+                    }));
+                    await(firstOperationReachedCommit);
+                    follower = pool.submit(() -> {
+                        followerStarted.countDown();
+                        return paymentTransaction(() -> paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted)));
+                    });
+                } else {
+                    first = pool.submit(() -> transaction.execute(status -> {
+                        var decision = paymentService.onApproved(accepted.reservation().reservationId(), approved(accepted));
+                        firstOperationReachedCommit.countDown();
+                        awaitUnchecked(allowFirstCommit);
+                        return decision;
+                    }));
+                    await(firstOperationReachedCommit);
+                    follower = pool.submit(() -> {
+                        followerStarted.countDown();
+                        organizerPerformances.cancel(fixture.firstUserId(), fixture.performanceId());
+                        return null;
+                    });
+                }
+
+                await(followerStarted);
+                assertThatThrownBy(() -> follower.get(300, TimeUnit.MILLISECONDS))
+                        .isInstanceOf(java.util.concurrent.TimeoutException.class);
+                allowFirstCommit.countDown();
+
+                Object firstResult = first.get(20, TimeUnit.SECONDS);
+                Object followerResult = follower.get(20, TimeUnit.SECONDS);
+                ApprovalDecision decision = cancellationFirst
+                        ? (ApprovalDecision) followerResult : (ApprovalDecision) firstResult;
+                assertThat(decision).isEqualTo(ApprovalDecision.accept());
+                assertThat(reservationStatus(accepted.reservation().reservationId())).isEqualTo("CONFIRMED");
+                assertThat(instantColumn("organizer_cancelled_at", accepted.reservation().reservationId())).isNotNull();
+                assertThat(issued(accepted)).hasSize(2).allSatisfy(ticket -> assertThat(ticket.getStatus()).isEqualTo("CANCELLED"));
+            } finally {
+                allowFirstCommit.countDown();
+                pool.shutdownNow();
                 assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
             }
         }
@@ -2539,6 +2663,18 @@ class TicketCheckoutServiceTest {
         return transaction.execute(status -> action.get());
     }
 
+    private List<Object> organizerCancellationSnapshot(Long reservationId) {
+        return List.of(
+                jdbc.queryForList("SELECT status FROM concerts WHERE id=(SELECT concert_id FROM performances WHERE id=?)", fixture.performanceId()),
+                jdbc.queryForList("SELECT status FROM performances WHERE id=?", fixture.performanceId()),
+                jdbc.queryForList("SELECT status,organizer_cancelled_at,current_payment_id,payment_result_pending FROM ticket_reservations WHERE id=?", reservationId),
+                jdbc.queryForList("SELECT status,total_amount FROM orders WHERE id=(SELECT order_id FROM ticket_reservations WHERE id=?)", reservationId),
+                jdbc.queryForList("SELECT id,status,current_hold_id FROM performance_seats WHERE performance_id=? ORDER BY id", fixture.performanceId()),
+                jdbc.queryForList("SELECT id,status,released_at FROM seat_holds WHERE reservation_id=? ORDER BY id", reservationId),
+                jdbc.queryForList("SELECT user_id,reserved_count,confirmed_count FROM ticket_purchase_limits WHERE performance_id=? ORDER BY user_id", fixture.performanceId()),
+                jdbc.queryForList("SELECT id,status,used_at,cancelled_at FROM tickets WHERE reservation_id=? ORDER BY id", reservationId));
+    }
+
     /** 잠금을 가진 선행 작업을 멈춘 뒤 후행 작업이 관리 행 잠금에 진입하도록 순서를 고정한다. */
     private List<Outcome> orderedRace(TicketReservationInfo reservation, boolean checkoutFirst,
                                       Callable<TicketCheckoutInfo> releaseAction) throws Exception {
@@ -2707,6 +2843,15 @@ class TicketCheckoutServiceTest {
 
     private void await(CountDownLatch latch) throws InterruptedException {
         assertThat(latch.await(10, TimeUnit.SECONDS)).as("동시 실행 단계 도달").isTrue();
+    }
+
+    private void awaitUnchecked(CountDownLatch latch) {
+        try {
+            await(latch);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("동시 실행 단계 대기 중 인터럽트", interrupted);
+        }
     }
 
     private enum InvalidApproval { OTHER_ATTEMPT, OTHER_START_TIME, WRONG_AMOUNT, LOST_SEAT, RELEASED }

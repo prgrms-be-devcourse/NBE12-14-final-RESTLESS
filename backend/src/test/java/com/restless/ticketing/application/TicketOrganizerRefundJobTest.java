@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -57,5 +58,40 @@ class TicketOrganizerRefundJobTest {
         verify(refunds, times(2)).refund(commands.capture());
         assertThat(commands.getAllValues()).extracting(RefundPaymentCommand::idempotencyKey)
                 .containsExactly("ticket-organizer-cancel-10", "ticket-organizer-cancel-11");
+    }
+
+    @Test
+    void permanentFailuresAcrossFirstHundredCandidatesDoNotStarveNextPage() {
+        var reservations = mock(TicketReservationRepository.class);
+        var refunds = mock(PaymentRefundService.class);
+        var now = Instant.parse("2026-11-30T15:31:00Z");
+        var cutoff = Instant.parse("2026-11-30T15:30:00Z");
+        var firstPage = java.util.stream.LongStream.rangeClosed(1, 100).boxed().toList();
+        when(reservations.findOrganizerRefundCandidates(cutoff, 0)).thenReturn(firstPage);
+        when(reservations.findOrganizerRefundCandidates(cutoff, 100)).thenReturn(List.of(101L));
+        when(reservations.findOrganizerRefundCandidates(cutoff, 101)).thenReturn(List.of());
+        for (long id = 1; id <= 101; id++) {
+            var reservation = mock(TicketReservation.class);
+            when(reservation.getOrganizerCancelledAt()).thenReturn(cutoff.minusSeconds(1));
+            when(reservation.getStatus()).thenReturn(TicketReservationStatus.CONFIRMED);
+            when(reservation.getUserId()).thenReturn(7L);
+            when(reservation.getCurrentPaymentId()).thenReturn(id + 1000);
+            when(reservations.findById(id)).thenReturn(Optional.of(reservation));
+        }
+        var calls = new AtomicInteger();
+        when(refunds.refund(any())).thenAnswer(invocation -> {
+            if (calls.incrementAndGet() <= 100) throw new IllegalStateException("permanent PG failure");
+            return new RefundPaymentResult(1L, PaymentRefundStatus.COMPLETED);
+        });
+
+        new TicketOrganizerRefundJob(reservations, refunds, Clock.fixed(now, ZoneOffset.UTC), new SimpleMeterRegistry()).runOnce();
+
+        assertThat(calls).hasValue(101);
+        verify(reservations).findOrganizerRefundCandidates(cutoff, 0);
+        verify(reservations).findOrganizerRefundCandidates(cutoff, 100);
+        verify(reservations).findOrganizerRefundCandidates(cutoff, 101);
+        var commands = ArgumentCaptor.forClass(RefundPaymentCommand.class);
+        verify(refunds, times(101)).refund(commands.capture());
+        assertThat(commands.getAllValues().getLast().idempotencyKey()).isEqualTo("ticket-organizer-cancel-101");
     }
 }
