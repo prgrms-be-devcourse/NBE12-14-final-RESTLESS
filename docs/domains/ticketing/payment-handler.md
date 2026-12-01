@@ -207,6 +207,8 @@ TicketPaymentResultHandler를 PayableType.TICKET의 Spring 빈으로 등록했�
 
 TicketOrderPayableResolver는 주문 ID로 예약을 조회해 OrderPayable(TICKET, 예약 ID, 최초 payment_expires_at)을 제공한다. 상태·기한에 따라 정보를 숨기지 않으며 결제 자격 조회 load를 재사용하지 않는다. 기존 공통 주문 상세가 소유권을 먼저 확인하고 최근 결제를 조회한다. 이 연결은 승인·취소 callback을 호출하거나 결제 시도를 생성하지 않는다. 기존 공통 API만 사용하며 공통 운영 코드·DB 스키마 변경은 없다.
 
+<a id="정상-환불-요청-내부-준비-2026-11-22"></a>
+
 ## 정상 환불 요청 내부 준비 — 2026-11-22 구현 당시 기록
 
 > 이 절은 구현 당시의 이력이다. 아래의 1시간 전·DB UTC 기준은 현재 고객 환불 정책이 아니다. 현재 정책은 [주최자 정책 9절](organizer-policy.md#9-고객-환불)과 [구현 상태](organizer-implementation.md#2-2026-11-26-정책-개정과의-차이)를 따른다.
