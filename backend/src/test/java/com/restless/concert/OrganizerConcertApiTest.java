@@ -85,6 +85,20 @@ class OrganizerConcertApiTest {
     }
 
     @Test
+    void previewsVenueLayoutSeatsWithAuthorization() throws Exception {
+        Long layout = layoutFor(venueId);
+        addSellableSeat(layout);
+        entityManager.flush();
+        String path = "/api/organizer/venues/{venueId}/layouts/{layoutId}/seats";
+        mockMvc.perform(get(path, venueId, layout).with(actor(ownerId, "ORGANIZER")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].posX").exists())
+                .andExpect(jsonPath("$[0].sectionLabel").exists());
+        mockMvc.perform(get(path, venueId, layout).with(actor(userId, "USER"))).andExpect(status().isForbidden());
+        mockMvc.perform(get(path, venueId, layout)).andExpect(status().isUnauthorized());
+        mockMvc.perform(get(path, venueId + 999999, layout).with(actor(ownerId, "ORGANIZER"))).andExpect(status().isNotFound());
+    }
+
+    @Test
     void listsVenuesAndTheirLayoutsForOrganizers() throws Exception {
         Long first = layoutFor(venueId);
         Long second = layoutFor(venueId);
@@ -548,7 +562,7 @@ class OrganizerConcertApiTest {
         addSellableSeat(layoutId);
         Long concertId = concertWithPeriod(LocalDate.of(2027, 3, 1), LocalDate.of(2027, 3, 3), layoutId, false);
         String path = "/api/organizer/concerts/{id}/section-prices";
-        String body = "{\"sections\":[{\"sectionLabel\":\"A\",\"grade\":\"VIP\",\"price\":1000}]}";
+        String body = "{\"sections\":[{\"sectionLabel\":\"A\",\"displayName\":\"Floor A\",\"grade\":\"VIP\",\"price\":1000}]}";
         mockMvc.perform(put(path, concertId).with(actor(otherId, "ORGANIZER")).contentType("application/json").content(body))
                 .andExpect(status().isNotFound());
         mockMvc.perform(put(path, concertId).with(actor(ownerId, "ORGANIZER")).contentType("application/json")
@@ -557,11 +571,22 @@ class OrganizerConcertApiTest {
                 .content(body.replace("1000", "0"))).andExpect(status().isBadRequest());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM concert_section_prices WHERE concert_id=?", Integer.class, concertId)).isZero();
         mockMvc.perform(put(path, concertId).with(actor(adminId, "ADMIN")).contentType("application/json").content(body))
-                .andExpect(status().isOk()).andExpect(jsonPath("$[0].sectionLabel").value("A")).andExpect(jsonPath("$[0].price").value(1000));
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].sectionLabel").value("A"))
+                .andExpect(jsonPath("$[0].displayName").value("Floor A"))
+                .andExpect(jsonPath("$[0].price").value(1000));
         mockMvc.perform(put(path, concertId).with(actor(ownerId, "ORGANIZER")).contentType("application/json")
                 .content(body.replace("1000", "2000").replace("VIP", "R"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].grade").value("R"));
         assertThat(jdbc.queryForObject("SELECT price FROM concert_section_prices WHERE concert_id=?", Long.class, concertId)).isEqualTo(2000L);
+        assertThat(jdbc.queryForObject("SELECT display_name FROM concert_section_prices WHERE concert_id=?", String.class, concertId)).isEqualTo("Floor A");
+        mockMvc.perform(get("/api/organizer/concerts/{id}/layouts", concertId).with(actor(ownerId, "ORGANIZER")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].sections[0].displayName").value("Floor A"));
+        String withoutDisplayName = "{\"sections\":[{\"sectionLabel\":\"A\",\"grade\":\"VIP\",\"price\":1000}]}";
+        mockMvc.perform(put(path, concertId).with(actor(ownerId, "ORGANIZER")).contentType("application/json")
+                        .content(withoutDisplayName))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].displayName").value("1"));
+        mockMvc.perform(put(path, concertId).with(actor(ownerId, "ORGANIZER")).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].displayName").value("Floor A"));
         entityManager.flush();
         jdbc.update("UPDATE concerts SET is_published=TRUE, ever_published=TRUE WHERE id=?", concertId);
         entityManager.clear();
@@ -590,6 +615,7 @@ class OrganizerConcertApiTest {
                 .andExpect(jsonPath("$[0].layoutId").value(layoutId))
                 .andExpect(jsonPath("$[0].sections.length()").value(1))
                 .andExpect(jsonPath("$[0].sections[0].sectionLabel").value("A"))
+                .andExpect(jsonPath("$[0].sections[0].displayName").value("1"))
                 .andExpect(jsonPath("$[0].sections[0].sellableSeats").value(1));
     }
 
@@ -1108,7 +1134,7 @@ class OrganizerConcertApiTest {
         Long layoutId = layoutFor(venueId);
         addSellableSeat(layoutId);
         Long concertId = concertWithPeriod(LocalDate.of(2027, 3, 1), LocalDate.of(2027, 3, 3), layoutId, false);
-        String prices = "{\"sections\":[{\"sectionLabel\":\"A\",\"grade\":\"VIP\",\"price\":100}]}";
+        String prices = "{\"sections\":[{\"sectionLabel\":\"A\",\"displayName\":\"Main Floor\",\"grade\":\"VIP\",\"price\":100}]}";
         String pricePath = "/api/organizer/concerts/{id}/section-prices";
         mockMvc.perform(put(pricePath, concertId).with(actor(otherId, "ORGANIZER"))
                 .contentType("application/json").content(prices)).andExpect(status().isNotFound());
@@ -1129,6 +1155,7 @@ class OrganizerConcertApiTest {
         mockMvc.perform(put(pricePath, concertId).with(actor(adminId, "ADMIN"))
                 .contentType("application/json").content(prices)).andExpect(status().isBadRequest());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM performance_seats ps JOIN performances p ON p.id=ps.performance_id WHERE p.concert_id=? AND ps.price=200", Integer.class, concertId)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM performance_seats ps JOIN performances p ON p.id=ps.performance_id WHERE p.concert_id=? AND ps.section_name='Main Floor'", Integer.class, concertId)).isEqualTo(2);
     }
 
     @Test

@@ -177,7 +177,7 @@ public class OrganizerPerformanceService {
                 startsAt, bookingOpensAt, bookingClosesAt, maxTicketsPerUser, "SCHEDULED"));
         var sellableSeats = sellableSeatsForLayout(layout.getId());
         var prices = configuredPrices.stream().map(price -> new PerformanceSeatCreator.Price(
-                price.getSectionLabel(), price.getGrade(), price.getPrice())).toList();
+                price.getSectionLabel(), price.getDisplayName(), price.getGrade(), price.getPrice())).toList();
         seatCreator.create(performance.getId(), layout.getId(), sellableSeats, prices);
 
         return new PerformanceInfo(performance.getId(), performance.getConcertId(), performance.getVenueId(),

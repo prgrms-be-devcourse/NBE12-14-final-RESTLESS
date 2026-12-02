@@ -30,7 +30,8 @@ public class TicketSeatInitializer {
             throw new BusinessException(ErrorCode.INVALID_REQUEST, "판매 구역 가격 설정이 완전하지 않습니다.");
         for (var seat : layoutSeats.stream().sorted(Comparator.comparing(SeatSetupLayout.Seat::venueSeatId)).toList()) {
             var price = bySection.get(seat.sectionLabel());
-            seats.save(TicketSeat.createAvailable(performanceId, layoutId, seat.venueSeatId(), price.grade(), price.price()));
+            seats.save(TicketSeat.createAvailable(performanceId, layoutId, seat.venueSeatId(),
+                    price.displayName(), price.grade(), price.price()));
         }
     }
 }
