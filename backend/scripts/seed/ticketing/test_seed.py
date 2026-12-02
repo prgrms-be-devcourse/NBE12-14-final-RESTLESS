@@ -19,6 +19,12 @@ class ExtraVenueSeedTest(unittest.TestCase):
 
         self.assertNotIn("INSERT INTO users", sql)
 
+    def test_handles_databases_before_or_after_section_display_name_removal(self):
+        sql = seed.extra_venues_sql()
+
+        self.assertIn("information_schema.columns", sql)
+        self.assertIn("column_name='display_name'", sql)
+
 
 if __name__ == "__main__":
     unittest.main()

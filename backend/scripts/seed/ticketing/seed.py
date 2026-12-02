@@ -85,9 +85,25 @@ def extra_venues_sql():
                        f"DATE(@sample_now + INTERVAL 14 DAY), 120, TRUE, @sample_now, @extra_layout_{n}_{i}, "
                        f"@sample_now - INTERVAL 1 HOUR, TRUE);")
             out.append(f"SET {concert} = LAST_INSERT_ID();")
-            out.append(f"INSERT INTO concert_section_prices (concert_id, section_label, grade, price) "
-                       f"SELECT {concert}, sections.section_label, 'R', 100000 FROM "
-                       f"(SELECT DISTINCT section_label FROM layout_seats WHERE layout_id=@extra_layout_{n}_{i}) sections;")
+            layout = f'@extra_layout_{n}_{i}'
+            with_display_name = (
+                f"INSERT INTO concert_section_prices (concert_id, section_label, grade, price, display_name) "
+                f"SELECT {concert}, sections.section_label, 'R', 100000, sections.section_label FROM "
+                f"(SELECT DISTINCT section_label FROM layout_seats WHERE layout_id={layout}) sections"
+            )
+            without_display_name = (
+                f"INSERT INTO concert_section_prices (concert_id, section_label, grade, price) "
+                f"SELECT {concert}, sections.section_label, 'R', 100000 FROM "
+                f"(SELECT DISTINCT section_label FROM layout_seats WHERE layout_id={layout}) sections"
+            )
+            with_display_name = "'" + with_display_name.replace("'", "''") + "'"
+            without_display_name = "'" + without_display_name.replace("'", "''") + "'"
+            out.append("SET @price_insert_sql = IF(EXISTS (SELECT 1 FROM information_schema.columns "
+                       "WHERE table_schema=DATABASE() AND table_name='concert_section_prices' "
+                       f"AND column_name='display_name'), {with_display_name}, {without_display_name});")
+            out.append("PREPARE extra_price_stmt FROM @price_insert_sql;")
+            out.append("EXECUTE extra_price_stmt;")
+            out.append("DEALLOCATE PREPARE extra_price_stmt;")
             out.append(f"INSERT INTO performances (concert_id, venue_id, layout_id, starts_at, booking_opens_at, "
                        f"booking_closes_at, max_tickets_per_user, status) VALUES ({concert}, {v}, "
                        f"@extra_layout_{n}_{i}, @sample_now + INTERVAL 8 DAY, @sample_now - INTERVAL 1 HOUR, "

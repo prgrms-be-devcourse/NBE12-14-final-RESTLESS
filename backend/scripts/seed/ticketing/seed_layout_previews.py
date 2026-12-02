@@ -58,6 +58,12 @@ def build_layout(capacity):
 
 
 repo = Path(__file__).resolve().parents[4]
+
+
+def sql_string(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
 mysql_command = [
     "docker", "compose", "-f", str(repo / "backend/compose.yaml"), "--profile", "dev",
     "exec", "-T", "mysql", "sh", "-c",
@@ -76,7 +82,6 @@ for capacity in (500, 1000, 5000, 10000):
     address = "서울특별시 송파구 올림픽로 424" if capacity == 500 else "개발용 가상 공연장"
     shape = {500: "직사각형", 1000: "직사각형 전면 무대", 5000: "반원형 전면 무대", 10000: "원형 중앙 무대"}[capacity]
     layout_name = f"{shape} {capacity}석 구역별 미리보기"
-    layout_version = {5000: 3, 10000: 2}.get(capacity, 1)
     radial_parts = {5000: 2, 10000: 3}.get(capacity, 1)
     section_zones = {
         500: ["1", "2"], 1000: [str(i) for i in range(1, 11)],
@@ -102,6 +107,26 @@ for capacity in (500, 1000, 5000, 10000):
     if capacity == 5000:
         concert_title += " · 인접 구역 2개 통합"
     encoded = json.dumps(seats, ensure_ascii=False).encode().hex()
+    price_insert_with_display_name = (
+        "INSERT INTO concert_section_prices (concert_id,section_label,grade,price,display_name) "
+        "SELECT @concert,sections.section_label,'R',100000,sections.section_label FROM "
+        "(SELECT DISTINCT section_label FROM layout_seats WHERE layout_id=@layout) sections "
+        "WHERE NOT EXISTS (SELECT 1 FROM concert_section_prices p "
+        "WHERE p.concert_id=@concert AND p.section_label=sections.section_label)"
+    )
+    price_insert_without_display_name = (
+        "INSERT INTO concert_section_prices (concert_id,section_label,grade,price) "
+        "SELECT @concert,sections.section_label,'R',100000 FROM "
+        "(SELECT DISTINCT section_label FROM layout_seats WHERE layout_id=@layout) sections "
+        "WHERE NOT EXISTS (SELECT 1 FROM concert_section_prices p "
+        "WHERE p.concert_id=@concert AND p.section_label=sections.section_label)"
+    )
+    price_insert_sql = (
+        "SET @price_insert_sql = IF(EXISTS (SELECT 1 FROM information_schema.columns "
+        "WHERE table_schema=DATABASE() AND table_name='concert_section_prices' "
+        "AND column_name='display_name'), "
+        f"{sql_string(price_insert_with_display_name)}, {sql_string(price_insert_without_display_name)});"
+    )
     sql += [
         f"SET @venue = (SELECT id FROM venues WHERE name='{venue_name}' AND address='{address}' ORDER BY id DESC LIMIT 1);",
         f"INSERT INTO venues (name,address,timezone,status,created_at) SELECT '{venue_name}','{address}','Asia/Seoul','ACTIVE',UTC_TIMESTAMP(6) WHERE @venue IS NULL;",
@@ -114,9 +139,13 @@ for capacity in (500, 1000, 5000, 10000):
             f"WHERE NOT EXISTS (SELECT 1 FROM venue_sections WHERE venue_id=@venue AND code='{code}');"
         )
     sql += [
-        f"SET @layout = (SELECT id FROM venue_layouts WHERE venue_id=@venue AND layout_code='PREVIEW-{capacity}' AND version={layout_version} LIMIT 1);",
+        f"SET @layout = (SELECT l.id FROM venue_layouts l WHERE l.venue_id=@venue AND l.layout_code='PREVIEW-{capacity}' "
+        f"AND l.name='{layout_name}' AND (SELECT COUNT(*) FROM layout_seats s WHERE s.layout_id=l.id)={capacity} "
+        f"ORDER BY l.version DESC LIMIT 1);",
+        f"SET @layout_version = COALESCE((SELECT MAX(version)+1 FROM venue_layouts "
+        f"WHERE venue_id=@venue AND layout_code='PREVIEW-{capacity}'),1);",
         f"INSERT INTO venue_layouts (venue_id,layout_code,version,name,status,published_at) "
-        f"SELECT @venue,'PREVIEW-{capacity}',{layout_version},'{layout_name}','PUBLISHED',UTC_TIMESTAMP(6) FROM DUAL WHERE @layout IS NULL;",
+        f"SELECT @venue,'PREVIEW-{capacity}',@layout_version,'{layout_name}','PUBLISHED',UTC_TIMESTAMP(6) FROM DUAL WHERE @layout IS NULL;",
         "SET @layout = COALESCE(@layout,LAST_INSERT_ID());",
         f"SET @seats = CONVERT(0x{encoded} USING utf8mb4);",
         "CREATE TEMPORARY TABLE sample_venue_seats AS SELECT * FROM JSON_TABLE(@seats, '$[*]' COLUMNS (section_code VARCHAR(30) PATH '$.sectionCode', section_label VARCHAR(50) PATH '$.sectionLabel', row_label VARCHAR(10) PATH '$.rowLabel', seat_number VARCHAR(10) PATH '$.seatNumber', pos_x DECIMAL(10,2) PATH '$.x', pos_y DECIMAL(10,2) PATH '$.y')) AS s;",
@@ -136,9 +165,10 @@ for capacity in (500, 1000, 5000, 10000):
         "SELECT @venue,@seller,@concert_title,'SCHEDULED',UTC_TIMESTAMP(6),'좌석 배치별 구역과 좌석 미리보기용 로컬 공연',CURDATE(),DATE_ADD(CURDATE(),INTERVAL 14 DAY),120,TRUE,UTC_TIMESTAMP(6),@layout,DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 HOUR),TRUE "
         "FROM DUAL WHERE @concert IS NULL;",
         "SET @concert = COALESCE(@concert,LAST_INSERT_ID());",
-        "INSERT INTO concert_section_prices (concert_id,section_label,grade,price) "
-        "SELECT @concert,sections.section_label,'R',100000 FROM (SELECT DISTINCT section_label FROM layout_seats WHERE layout_id=@layout) sections "
-        "WHERE NOT EXISTS (SELECT 1 FROM concert_section_prices p WHERE p.concert_id=@concert AND p.section_label=sections.section_label);",
+        price_insert_sql,
+        "PREPARE preview_price_stmt FROM @price_insert_sql;",
+        "EXECUTE preview_price_stmt;",
+        "DEALLOCATE PREPARE preview_price_stmt;",
         "SET @performance = (SELECT id FROM performances WHERE concert_id=@concert AND deleted_at IS NULL ORDER BY id DESC LIMIT 1);",
         "INSERT INTO performances (concert_id,venue_id,layout_id,starts_at,booking_opens_at,booking_closes_at,max_tickets_per_user,status) "
         "SELECT @concert,@venue,@layout,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 7 DAY),DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 HOUR),DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 6 DAY),4,'SCHEDULED' FROM DUAL WHERE @performance IS NULL;",
