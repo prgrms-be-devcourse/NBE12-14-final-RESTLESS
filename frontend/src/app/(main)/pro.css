@@ -63,8 +63,7 @@
 .u040 .fq-btn:hover {
   transform: translateY(-1px);
 }
-.u040 .fq-btn.is-grad,
-:root:not([data-theme="dark"]) .fq-btn.is-grad {
+.u040 .fq-btn.is-grad {
   color: var(--ux-page);
 }
 .u040 .fq-chip {
@@ -246,10 +245,7 @@
   border-radius: 7px;
 }
 
-/* ── 마이페이지: 두 단으로 정돈 ─────────── */
-.u040 .fq-me {
-  max-width: 1120px;
-}
+/* ── 마이페이지: 두 단으로 정돈. 폭은 제목줄, 푸터와 같은 선에서 끝난다 ─────────── */
 .u040 .fq-me-hero {
   gap: 16px;
   margin-bottom: 28px;

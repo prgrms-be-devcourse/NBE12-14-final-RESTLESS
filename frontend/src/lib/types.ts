@@ -49,7 +49,7 @@ export type NotificationItem = {
   type: string;
   title: string;
   body: string;
-  targetType: "AUCTION" | "CREDIT_CHARGE";
+  targetType: "AUCTION" | "CREDIT_CHARGE" | "FAN_MEETING" | "TICKET" | "ORDER" | (string & {});
   targetId: number;
   read: boolean;
   occurredAt: string;
@@ -67,8 +67,17 @@ export type ConcertDetail = {
   concertId: number;
   venueId: number;
   title: string;
+  /** 저장된 공연 상태. 예매가 열려도 SCHEDULED로 남으니 판매 표시는 saleStatus를 쓴다 */
   status: string;
   createdAt: string;
+  /** 공연 기간 마지막 날 (YYYY-MM-DD). 정하지 않은 공연은 null */
+  periodEndDate?: string | null;
+  /** 회차 예매 기간으로 서버가 계산한 판매 상태 */
+  saleStatus: "UPCOMING" | "ON_SALE" | "ENDED";
+  /** 아직 마감되지 않은 회차 중 가장 이른 예매 오픈. 모두 마감이면 null */
+  bookingOpensAt: string | null;
+  /** 가장 늦은 예매 마감 */
+  bookingClosesAt: string | null;
 };
 export type ConcertPage = {
   content: ConcertDetail[];
@@ -176,6 +185,8 @@ export type OrganizerConcert = {
 };
 export type OrganizerConcertPage = { content: OrganizerConcert[]; page: number; size: number; totalElements: number; totalPages: number };
 export type OrganizerLayout = { layoutId: number; name: string; status: string; sections: { sectionLabel: string; sellableSeats: number }[] };
+/** GET /api/organizer/venues. 공연장 이름과 배치별 판매 좌석 수 */
+export type OrganizerVenue = { venueId: number; name: string; address: string; layouts: { layoutId: number; name: string; status: string; sellableSeats: number }[] };
 export type SectionPrice = { sectionLabel: string; grade: string; price: number };
 export type PerformanceSetup = {
   performance: PerformanceInfo;
@@ -200,8 +211,7 @@ export type DropPage = { items: DropItem[] };
 export type DropAdminStatus = "DRAFT" | "SCHEDULED" | "OPEN" | "CLOSED" | "CANCELLED";
 export type DropManaged = {
   dropId: number;
-  concertId: number;
-  /** 시드 데이터 등 주최자 없이 만든 드롭은 null */
+  /** 관리자가 만든 드롭과 시드 데이터 등 주최자 없이 만든 드롭은 null */
   organizerId: number | null;
   title: string;
   status: DropAdminStatus;
