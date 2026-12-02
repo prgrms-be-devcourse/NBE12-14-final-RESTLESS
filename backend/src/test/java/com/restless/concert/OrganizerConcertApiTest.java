@@ -571,11 +571,16 @@ class OrganizerConcertApiTest {
                 .content(body.replace("1000", "0"))).andExpect(status().isBadRequest());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM concert_section_prices WHERE concert_id=?", Integer.class, concertId)).isZero();
         mockMvc.perform(put(path, concertId).with(actor(adminId, "ADMIN")).contentType("application/json").content(body))
-                .andExpect(status().isOk()).andExpect(jsonPath("$[0].sectionLabel").value("A")).andExpect(jsonPath("$[0].price").value(1000));
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].sectionLabel").value("A"))
+                .andExpect(jsonPath("$[0].price").value(1000));
         mockMvc.perform(put(path, concertId).with(actor(ownerId, "ORGANIZER")).contentType("application/json")
                 .content(body.replace("1000", "2000").replace("VIP", "R"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1)).andExpect(jsonPath("$[0].grade").value("R"));
         assertThat(jdbc.queryForObject("SELECT price FROM concert_section_prices WHERE concert_id=?", Long.class, concertId)).isEqualTo(2000L);
+        assertThat(jdbc.queryForObject("SELECT section_label FROM concert_section_prices WHERE concert_id=?", String.class, concertId)).isEqualTo("A");
+        mockMvc.perform(get("/api/organizer/concerts/{id}/layouts", concertId).with(actor(ownerId, "ORGANIZER")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].sections[0].sectionLabel").value("A"))
+                .andExpect(jsonPath("$[0].sections[0].displayName").doesNotExist());
         entityManager.flush();
         jdbc.update("UPDATE concerts SET is_published=TRUE, ever_published=TRUE WHERE id=?", concertId);
         entityManager.clear();
@@ -1143,6 +1148,7 @@ class OrganizerConcertApiTest {
         mockMvc.perform(put(pricePath, concertId).with(actor(adminId, "ADMIN"))
                 .contentType("application/json").content(prices)).andExpect(status().isBadRequest());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM performance_seats ps JOIN performances p ON p.id=ps.performance_id WHERE p.concert_id=? AND ps.price=200", Integer.class, concertId)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM performance_seats ps JOIN performances p ON p.id=ps.performance_id WHERE p.concert_id=? AND ps.grade='VIP'", Integer.class, concertId)).isEqualTo(2);
     }
 
     @Test
