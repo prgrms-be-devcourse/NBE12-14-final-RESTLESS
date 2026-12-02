@@ -199,8 +199,7 @@ export function LayoutPreview({ venueId, layoutId, layoutName, onSectionSelect }
   const sections = sectionLabels.map((label) => {
     const items = mapSeats.filter((seat) => seat.sectionLabel === label);
     const sectionIndex = sectionLabels.indexOf(label);
-    const rawName = label.replace(/구역$/, "");
-    const displayName = isOlympicHallSample || /^[A-Z]+$/i.test(rawName) ? `${sectionIndex + 1}구역` : label.endsWith("구역") ? label : `${label}구역`;
+    const displayName = `${sectionIndex + 1}구역`;
     return { label, displayName, items,
       outline: sectionOutline(items, false, radialCenter),
       labelPosition: sectionLabelPosition(items, false, radialCenter) };

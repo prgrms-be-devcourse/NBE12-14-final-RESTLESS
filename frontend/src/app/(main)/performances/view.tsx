@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useToast } from "@/components/Toast";
 import { ApiError, api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -10,7 +10,7 @@ import { countdown, msLeft, won } from "@/lib/format";
 import { useLoad, useNow } from "@/lib/hooks";
 import { checkoutHref } from "@/lib/orders";
 import type { TicketBookingAvailability, TicketCheckoutResponse, TicketReservationInfo, TicketSeatInfo, TicketSeatState } from "@/lib/types";
-import { isLocalArcSample, isRadialLayout, mapBounds, radialLayoutCenter, sectionLabelPosition, sectionName, sectionOutline, seatPitch, spacedMapSeats } from "./seat-map";
+import { isLocalArcSample, isRadialLayout, mapBounds, numberedSectionNames, radialLayoutCenter, sectionLabelPosition, sectionName, sectionOutline, seatPitch, spacedMapSeats } from "./seat-map";
 import { mergeSeatStates } from "./seat-state";
 import { estimatedAhead } from "./queue";
 import { useTicketQueue } from "./use-ticket-queue";
@@ -70,6 +70,8 @@ export default function SeatsView({ id, max, concertId }: { id: number; max: num
   const radialCenter = useMemo(() => radialLayout ? radialLayoutCenter(list) : null, [radialLayout, list]);
   const circularLayout = radialLayout && list.length >= 9000;
   const displayedSeats = useMemo(() => spacedMapSeats(list), [list]);
+  const numberedNames = useMemo(() => numberedSectionNames(list.map((seat) => seat.sectionLabel)), [list]);
+  const displaySectionName = useCallback((label: string) => numberedNames.get(label) ?? sectionName(label), [numberedNames]);
   const radialRows = useMemo(() => {
     if (!radialLayout || circularLayout || !radialCenter) return null;
     const groups = new Map<string, number[]>();
@@ -93,12 +95,12 @@ export default function SeatsView({ id, max, concertId }: { id: number; max: num
     displayedSeats.forEach((s) => grouped.set(s.sectionLabel, [...(grouped.get(s.sectionLabel) ?? []), s]));
     return [...grouped.entries()].map(([label, items]) => ({
       label,
-      name: items[0]?.sectionName ?? sectionName(label),
+      name: displaySectionName(label),
       items,
       outline: sectionOutline(items, sampleLayout, radialCenter),
       labelPosition: sectionLabelPosition(items, sampleLayout, radialCenter),
     }));
-  }, [displayedSeats, sampleLayout, radialCenter]);
+  }, [displayedSeats, sampleLayout, radialCenter, displaySectionName]);
   const activeSection = sections.find((s) => s.label === focusedSection);
   const focusedGrid = activeSection && radialLayout && radialCenter ? (() => {
     if (circularLayout) return activeSection.items.map((seat) => ({ ...seat,
@@ -359,7 +361,7 @@ export default function SeatsView({ id, max, concertId }: { id: number; max: num
               const mine = picked.includes(s.seatId);
               const off = s.status !== "AVAILABLE" && !mine;
               const dimmed = !!activeSection && activeSection.label !== s.sectionLabel;
-              const name = s.sectionName ?? sectionName(s.sectionLabel);
+              const name = displaySectionName(s.sectionLabel);
               return (
                 <foreignObject key={s.seatId} x={Number(s.posX) - size / 2} y={Number(s.posY) - size / 2} width={size} height={size} className={dimmed ? "fq-section-dim" : undefined}>
                 <button
@@ -431,7 +433,7 @@ export default function SeatsView({ id, max, concertId }: { id: number; max: num
                 href={checkoutHref({
                   orderId: checkout.orderId,
                   kind: "TICKET",
-                  title: `공연 좌석 ${pickedSeats.length}석 (${pickedSeats.map((s) => `${s.sectionName ?? sectionName(s.sectionLabel)} ${s.rowLabel}-${s.seatNumber}`).join(", ")})`,
+                  title: `공연 좌석 ${pickedSeats.length}석 (${pickedSeats.map((s) => `${displaySectionName(s.sectionLabel)} ${s.rowLabel}-${s.seatNumber}`).join(", ")})`,
                   amount: checkout.totalAmount,
                   paymentExpiresAt: checkout.paymentExpiresAt,
                 })}
@@ -464,7 +466,7 @@ export default function SeatsView({ id, max, concertId }: { id: number; max: num
                   <li key={s.seatId}>
                     <i style={{ background: GRADE_COLOR[s.grade] ?? "#6A57F2" }} />
                     <span>
-                      {s.sectionName ?? sectionName(s.sectionLabel)} {s.rowLabel}열 {s.seatNumber}번 <small>{s.grade}석</small>
+                      {displaySectionName(s.sectionLabel)} {s.rowLabel}열 {s.seatNumber}번 <small>{s.grade}석</small>
                     </span>
                     <b className="fq-num">{won(s.price)}</b>
                   </li>

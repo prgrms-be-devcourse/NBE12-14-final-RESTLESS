@@ -2,6 +2,12 @@ import type { TicketSeatInfo } from "@/lib/types";
 
 export const sectionName = (name: string) => name.endsWith("구역") ? name : `${name}구역`;
 
+/** 좌석 배치의 식별 구역을 자연 정렬해 예매 화면용 숫자 이름으로 표시한다. */
+export function numberedSectionNames(labels: string[]) {
+  const ordered = [...new Set(labels)].sort((left, right) => left.localeCompare(right, "ko", { numeric: true, sensitivity: "base" }));
+  return new Map(ordered.map((label, index) => [label, `${index + 1}구역`]));
+}
+
 // 가상 샘플의 각 열을 같은 반원에 놓고, 모든 구역에 같은 각도 간격을 적용한다.
 // ID, 좌석명, 가격, 상태는 그대로 사용한다.
 // 일반 배치는 구역 내부 좌표를 유지하고, 겹치는 구역만 화면에서 아래로 옮긴다.

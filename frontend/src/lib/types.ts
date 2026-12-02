@@ -103,7 +103,6 @@ export type TicketSeatInfo = {
   seatId: number;
   venueSeatId: number;
   sectionLabel: string;
-  sectionName?: string | null;
   rowLabel: string;
   seatNumber: string;
   posX: number;
@@ -185,9 +184,9 @@ export type OrganizerConcert = {
   bookingOpensAt: string | null;
 };
 export type OrganizerConcertPage = { content: OrganizerConcert[]; page: number; size: number; totalElements: number; totalPages: number };
-export type OrganizerLayout = { layoutId: number; name: string; status: string; sections: { sectionLabel: string; displayName: string; sellableSeats: number }[] };
+export type OrganizerLayout = { layoutId: number; name: string; status: string; sections: { sectionLabel: string; sellableSeats: number }[] };
 export type OrganizerVenue = { venueId: number; name: string; address: string; layouts: { layoutId: number; name: string; status: string; sellableSeats: number }[] };
-export type SectionPrice = { sectionLabel: string; displayName: string; grade: string; price: number };
+export type SectionPrice = { sectionLabel: string; grade: string; price: number };
 export type PerformanceSetup = {
   performance: PerformanceInfo;
   pricingStatus: "NOT_CONFIGURED" | "INCONSISTENT" | "CONFIGURED" | string;

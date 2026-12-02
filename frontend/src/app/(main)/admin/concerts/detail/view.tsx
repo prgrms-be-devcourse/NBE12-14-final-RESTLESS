@@ -16,6 +16,7 @@ import { firstFieldError, iso, isoToLocal, toLocal } from "../../form-utils";
 import { SlotPicker } from "../../slot-picker";
 import { PRICING_STATUS, concertStage } from "../status";
 import { LayoutPreview, sectionColorFor } from "../create-view";
+import { numberedSectionNames } from "../../../performances/seat-map";
 
 const errText = (err: unknown) => {
   const ex = err as ApiError;
@@ -241,38 +242,19 @@ function SectionPrices({ c, layouts, onSaved }: { c: OrganizerConcert; layouts: 
   const toast = useToast();
   const layout = layouts?.find((l) => l.layoutId === c.layoutId) ?? null;
   const orderedSections = [...(layout?.sections ?? [])].sort((a, b) => a.sectionLabel.localeCompare(b.sectionLabel, "ko", { numeric: true, sensitivity: "base" }));
-  const [rows, setRows] = useState<Record<string, { displayName: string; grade: string; price: number }>>({});
+  const sectionNames = numberedSectionNames(orderedSections.map((section) => section.sectionLabel));
+  const [rows, setRows] = useState<Record<string, { grade: string; price: number }>>({});
   const [saved, setSaved] = useState<SectionPrice[] | null>(null);
   const [saving, setSaving] = useState(false);
-  const defaultDisplayName = (label: string) => {
-    const name = label.replace(/구역$/, "");
-    return /^[A-Z]+$/i.test(name) ? String(orderedSections.findIndex((section) => section.sectionLabel === label) + 1) : name;
-  };
-  const isLegacyGeneratedName = (label: string, name: string | undefined) => {
-    if (!orderedSections.some((section) => section.sectionLabel === label) || name?.length !== 1) return false;
-    const code = name.charCodeAt(0);
-    return code >= 65 && code < 65 + orderedSections.length;
-  };
-  const sectionTitle = (label: string) => {
-    const name = label.replace(/구역$/, "");
-    const displayedName = /^[A-Z]+$/i.test(name) ? defaultDisplayName(label) : name;
-    return `${displayedName}구역`;
-  };
-  const row = (label: string) => rows[label] ?? {
-    displayName: (() => {
-      const savedName = layout?.sections.find((section) => section.sectionLabel === label)?.displayName;
-      return savedName?.trim() && !isLegacyGeneratedName(label, savedName) ? savedName : defaultDisplayName(label);
-    })(),
-    grade: "R",
-    price: 110000,
-  };
+  const sectionTitle = (label: string) => sectionNames.get(label) ?? "구역";
+  const row = (label: string) => rows[label] ?? { grade: "R", price: 110000 };
   const sectionLabels = orderedSections.map((section) => section.sectionLabel);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!layout) return;
-    const sections = orderedSections.map((s) => ({ sectionLabel: s.sectionLabel, displayName: row(s.sectionLabel).displayName.trim(), grade: row(s.sectionLabel).grade.trim(), price: row(s.sectionLabel).price }));
-    if (sections.some((s) => !s.displayName || !s.grade || s.price < 1) || new Set(sections.map((s) => s.displayName.toLocaleLowerCase())).size !== sections.length)
-      return toast("서로 다른 구역 이름과 등급, 1원 이상의 가격을 입력해 주세요.", "err");
+    const sections = orderedSections.map((s) => ({ sectionLabel: s.sectionLabel, grade: row(s.sectionLabel).grade.trim(), price: row(s.sectionLabel).price }));
+    if (sections.some((s) => !s.grade || s.price < 1))
+      return toast("모든 구역에 등급과 1원 이상의 가격을 입력해 주세요.", "err");
     setSaving(true);
     try {
       setSaved(await api<SectionPrice[]>(`/api/organizer/concerts/${c.concertId}/section-prices`, { method: "PUT", body: { sections } }));
@@ -301,19 +283,18 @@ function SectionPrices({ c, layouts, onSaved }: { c: OrganizerConcert; layouts: 
         <>
           <div className="fq-hint">이 배치의 {layout.sections.length}개 판매 구역에 맞춰 가격을 입력해요.</div>
           {orderedSections.map((s) => (
-          <div key={s.sectionLabel} className="fq-variant-row" style={{ gridTemplateColumns: "minmax(120px, 1.1fr) minmax(100px, 1fr) minmax(80px, .7fr) minmax(110px, .9fr)", borderRadius: 12 }}>
+          <div key={s.sectionLabel} className="fq-variant-row" style={{ gridTemplateColumns: "minmax(120px, 1.1fr) minmax(100px, 1fr) minmax(110px, .9fr)", borderRadius: 12 }}>
             <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
               <i aria-hidden="true" style={{ display: "inline-block", width: 10, height: 10, borderRadius: "50%", background: sectionColorFor(s.sectionLabel, sectionLabels) }} />
               <span><b>{sectionTitle(s.sectionLabel)}</b> <small className="fq-muted">{s.sellableSeats.toLocaleString()}석</small></span>
             </span>
-            <input className="fq-input" aria-label={`${s.sectionLabel} 표시 이름`} placeholder="구역 이름" maxLength={50} disabled={c.published} value={row(s.sectionLabel).displayName} onChange={(e) => setRows({ ...rows, [s.sectionLabel]: { ...row(s.sectionLabel), displayName: e.target.value } })} />
             <input className="fq-input" aria-label={`${s.sectionLabel} 가격 등급`} placeholder="가격 등급" maxLength={20} disabled={c.published} value={row(s.sectionLabel).grade} onChange={(e) => setRows({ ...rows, [s.sectionLabel]: { ...row(s.sectionLabel), grade: e.target.value } })} />
             <input className="fq-input" aria-label={`${s.sectionLabel} 가격`} placeholder="가격" type="number" min={1} step={1} disabled={c.published} value={row(s.sectionLabel).price} onChange={(e) => setRows({ ...rows, [s.sectionLabel]: { ...row(s.sectionLabel), price: Number(e.target.value) } })} />
           </div>
           ))}
         </>
       )}
-      {saved ? <p className="fq-muted">저장됨: {saved.map((p) => `${p.displayName} ${p.grade} ${won(p.price)}`).join(", ")}</p> : null}
+      {saved ? <p className="fq-muted">저장됨: {saved.map((p) => `${sectionTitle(p.sectionLabel)} ${p.grade} ${won(p.price)}`).join(", ")}</p> : null}
       <button className="fq-btn is-grad" disabled={saving || c.published || !layout?.sections.length}>
         {saving ? "저장 중…" : "가격 저장"}
       </button>

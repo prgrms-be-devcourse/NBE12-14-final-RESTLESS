@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, "../src/app/(main)/performan
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
 const context = { exports: {} };
 vm.runInNewContext(js, context);
-const { isRadialLayout, radialLayoutCenter, sectionLabelPosition, sectionOutline, spacedMapSeats, seatPitch } = context.exports;
+const { isRadialLayout, numberedSectionNames, radialLayoutCenter, sectionLabelPosition, sectionOutline, spacedMapSeats, seatPitch } = context.exports;
 
 const grid = (rows, cols, pitch, section = "PERF") => {
   const seats = [];
@@ -52,4 +52,5 @@ const firstLabel = sectionLabelPosition(firstSection, false, radialCenter);
 const firstLabelRadius = Math.hypot(firstLabel.x - radialCenter.x, firstLabel.y - radialCenter.y);
 assert.ok(firstLabelRadius > 200 && firstLabelRadius < 310, "구역 이름은 해당 좌석 블록 안에 배치한다");
 assert.deepEqual(spacedMapSeats(radial).map((s) => [s.posX, s.posY]), radial.map((s) => [s.posX, s.posY]));
+assert.deepEqual([...numberedSectionNames(["10구역", "2구역", "1구역"]).values()], ["1구역", "2구역", "3구역"]);
 console.log("좁은 좌석 배치 확대, 넉넉한 배치 유지 검증 통과");
