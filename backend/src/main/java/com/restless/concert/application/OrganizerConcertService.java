@@ -24,10 +24,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.math.BigInteger;
 import com.restless.concert.infrastructure.PerformanceRepository;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -40,8 +37,6 @@ import org.springframework.transaction.annotation.Isolation;
 @Service
 @RequiredArgsConstructor
 public class OrganizerConcertService {
-    private static final Pattern SECTION_LABEL_PARTS = Pattern.compile("\\d+|\\D+");
-
     private final ConcertRepository concerts;
     private final VenueRepository venues;
     private final MemberService members;
@@ -179,8 +174,7 @@ public class OrganizerConcertService {
                 .filter(LayoutSeat::isSellable)
                 .map(seat -> new com.restless.concert.application.dto.SeatSetupLayout.Seat(seat.getId().getVenueSeatId(), seat.getSectionLabel())).toList();
         var prices = sectionPrices.findAllByConcertIdOrderBySectionLabelAsc(concertId).stream()
-                .map(price -> new PerformanceSeatCreator.Price(price.getSectionLabel(), price.getDisplayName(),
-                        price.getGrade(), price.getPrice())).toList();
+                .map(price -> new PerformanceSeatCreator.Price(price.getSectionLabel(), price.getGrade(), price.getPrice())).toList();
         var sections = layoutSeatsForSale.stream().map(com.restless.concert.application.dto.SeatSetupLayout.Seat::sectionLabel).collect(Collectors.toSet());
         var priceSections = prices.stream().map(PerformanceSeatCreator.Price::sectionLabel).collect(Collectors.toSet());
         if (sections.isEmpty() || !sections.equals(priceSections) || prices.size() != priceSections.size()
@@ -345,57 +339,17 @@ public class OrganizerConcertService {
                 || section.grade().length() > 20 || section.price() == null || section.price() <= 0
                 || supplied.putIfAbsent(section.sectionLabel(), section) != null) throw new BusinessException(ErrorCode.INVALID_REQUEST);
         if (!supplied.keySet().equals(expected)) throw new BusinessException(ErrorCode.INVALID_REQUEST, "판매 가능한 모든 구역을 입력해 주세요.");
-        var orderedSections = supplied.values().stream()
-                .sorted((left, right) -> compareSectionLabels(left.sectionLabel(), right.sectionLabel())).toList();
-        var displayNames = new java.util.HashSet<String>();
-        for (int index = 0; index < orderedSections.size(); index++) {
-            var section = orderedSections.get(index);
-            String displayName = section.displayName() == null || section.displayName().isBlank()
-                    ? defaultSectionName(index) : section.displayName().trim();
-            if (displayName.length() > 50 || !displayNames.add(displayName.toLowerCase(java.util.Locale.ROOT)))
-                throw new BusinessException(ErrorCode.INVALID_REQUEST, "구역 이름은 1~50자로 서로 다르게 입력해 주세요.");
-            supplied.put(section.sectionLabel(), new SectionPriceInput(section.sectionLabel(), displayName,
-                    section.grade(), section.price()));
-        }
         sectionPrices.deleteAll(sectionPrices.findAllByConcertIdOrderBySectionLabelAsc(concertId));
         sectionPrices.flush();
         supplied.values().stream().sorted(java.util.Comparator.comparing(SectionPriceInput::sectionLabel))
-                .map(item -> ConcertSectionPrice.create(concertId, item.sectionLabel(), item.displayName(), item.grade(), item.price()))
+                .map(item -> ConcertSectionPrice.create(concertId, item.sectionLabel(), item.grade(), item.price()))
                 .forEach(sectionPrices::save);
         return sectionPrices.findAllByConcertIdOrderBySectionLabelAsc(concertId).stream()
-                .map(item -> new SectionPriceInfo(item.getSectionLabel(), item.getDisplayName(), item.getGrade(), item.getPrice())).toList();
+                .map(item -> new SectionPriceInfo(item.getSectionLabel(), item.getGrade(), item.getPrice())).toList();
     }
 
-    private String defaultSectionName(int index) {
-        return String.valueOf(index + 1);
-    }
-
-    private static int compareSectionLabels(String left, String right) {
-        var leftParts = sectionLabelParts(left);
-        var rightParts = sectionLabelParts(right);
-        for (int index = 0; index < Math.min(leftParts.size(), rightParts.size()); index++) {
-            String leftPart = leftParts.get(index);
-            String rightPart = rightParts.get(index);
-            boolean leftNumber = leftPart.chars().allMatch(Character::isDigit);
-            boolean rightNumber = rightPart.chars().allMatch(Character::isDigit);
-            int comparison = leftNumber && rightNumber
-                    ? new BigInteger(leftPart).compareTo(new BigInteger(rightPart))
-                    : leftPart.compareToIgnoreCase(rightPart);
-            if (comparison != 0) return comparison;
-        }
-        int lengthComparison = Integer.compare(leftParts.size(), rightParts.size());
-        return lengthComparison != 0 ? lengthComparison : left.compareToIgnoreCase(right);
-    }
-
-    private static List<String> sectionLabelParts(String label) {
-        Matcher matcher = SECTION_LABEL_PARTS.matcher(label);
-        var parts = new java.util.ArrayList<String>();
-        while (matcher.find()) parts.add(matcher.group());
-        return parts;
-    }
-
-    public record SectionPriceInput(String sectionLabel, String displayName, String grade, Long price) { }
-    public record SectionPriceInfo(String sectionLabel, String displayName, String grade, long price) { }
+    public record SectionPriceInput(String sectionLabel, String grade, Long price) { }
+    public record SectionPriceInfo(String sectionLabel, String grade, long price) { }
 
     private MemberRole requireOrganizer(Long actorId) {
         if (actorId == null || actorId <= 0) throw new BusinessException(ErrorCode.UNAUTHORIZED);

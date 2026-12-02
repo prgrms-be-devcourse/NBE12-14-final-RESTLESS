@@ -17,10 +17,10 @@ public class TicketSeatSnapshotRepository {
     private final JdbcTemplate jdbc;
 
     public List<TicketSeatSnapshot> findByPerformanceId(Long performanceId) {
-        return jdbc.query("SELECT id, layout_id, venue_seat_id, grade, price, status, section_name FROM performance_seats "
+        return jdbc.query("SELECT id, layout_id, venue_seat_id, grade, price, status FROM performance_seats "
                         + "WHERE performance_id = ? ORDER BY id",
                 (rs, row) -> new TicketSeatSnapshot(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getString(4),
-                        rs.getLong(5), TicketSeatStatus.valueOf(rs.getString(6)), rs.getString(7)),
+                        rs.getLong(5), TicketSeatStatus.valueOf(rs.getString(6))),
                 performanceId);
     }
 }

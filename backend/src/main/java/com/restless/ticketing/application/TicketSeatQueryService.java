@@ -48,7 +48,7 @@ public class TicketSeatQueryService {
                     }
                     return new TicketSeatInfo(seat.id(), seat.venueSeatId(), position.sectionLabel(),
                             position.rowLabel(), position.seatNumber(), position.posX(), position.posY(),
-                            seat.grade(), seat.price(), seat.status(), seat.sectionName());
+                            seat.grade(), seat.price(), seat.status());
                 })
                 .toList();
     }

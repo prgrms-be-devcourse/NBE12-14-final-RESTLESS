@@ -38,9 +38,6 @@ public class TicketSeat {
     @Column(nullable = false, length = 20)
     private String grade;
 
-    @Column(name = "section_name", length = 50)
-    private String sectionName;
-
     @Column(nullable = false)
     private long price;
 
@@ -52,24 +49,18 @@ public class TicketSeat {
     @Column(name = "current_hold_id")
     private Long currentHoldId;
 
-    private TicketSeat(Long performanceId, Long layoutId, Long venueSeatId, String sectionName, String grade, long price) {
+    private TicketSeat(Long performanceId, Long layoutId, Long venueSeatId, String grade, long price) {
         this.performanceId = Objects.requireNonNull(performanceId);
         this.layoutId = Objects.requireNonNull(layoutId);
         this.venueSeatId = Objects.requireNonNull(venueSeatId);
-        this.sectionName = sectionName;
         this.grade = Objects.requireNonNull(grade);
         this.price = price;
         this.status = TicketSeatStatus.AVAILABLE;
     }
 
     public static TicketSeat createAvailable(Long performanceId, Long layoutId, Long venueSeatId,
-                                             String sectionName, String grade, long price) {
-        return new TicketSeat(performanceId, layoutId, venueSeatId, sectionName, grade, price);
-    }
-
-    public static TicketSeat createAvailable(Long performanceId, Long layoutId, Long venueSeatId,
                                              String grade, long price) {
-        return new TicketSeat(performanceId, layoutId, venueSeatId, null, grade, price);
+        return new TicketSeat(performanceId, layoutId, venueSeatId, grade, price);
     }
 
     public void hold(Long holdId) {

@@ -146,7 +146,7 @@ class TicketSeatQueryApiTest {
 
         // 물리 좌석 순서와 판매 좌석 ID 순서를 다르게 하여 위치 결합 키를 검증한다.
         TicketSeat first = persistTicketSeat(performanceId, layoutId, secondPhysicalId, "R", 0);
-        TicketSeat second = persistTicketSeat(performanceId, layoutId, firstPhysicalId, "Premium Floor", "VIP", 3_000_000_000L);
+        TicketSeat second = persistTicketSeat(performanceId, layoutId, firstPhysicalId, "VIP", 3_000_000_000L);
         TicketReservation reservation = TicketReservation.createHeld(userId, performanceId, "seat-query",
                 new byte[32], NOW.plusSeconds(300), NOW);
         entityManager.persist(reservation);
@@ -176,11 +176,11 @@ class TicketSeatQueryApiTest {
                 .andExpect(jsonPath("$[1].seatId").value(second.getId()))
                 .andExpect(jsonPath("$[1].venueSeatId").value(firstPhysicalId))
                 .andExpect(jsonPath("$[1].sectionLabel").value("A"))
-                .andExpect(jsonPath("$[1].sectionName").value("Premium Floor"))
                 .andExpect(jsonPath("$[1].posX").value(10.25))
                 .andExpect(jsonPath("$[1].grade").value("VIP"))
                 .andExpect(jsonPath("$[1].price").value(3_000_000_000L))
                 .andExpect(jsonPath("$[1].status").value("HELD"))
+                .andExpect(jsonPath("$[1].sectionName").doesNotExist())
                 .andExpect(jsonPath("$[1].currentHoldId").doesNotExist())
                 .andExpect(jsonPath("$[1].userId").doesNotExist());
     }
@@ -322,14 +322,6 @@ class TicketSeatQueryApiTest {
     private TicketSeat persistTicketSeat(Long targetPerformanceId, Long targetLayoutId, Long physicalId,
                                         String grade, long price) {
         TicketSeat seat = TicketSeat.createAvailable(targetPerformanceId, targetLayoutId, physicalId, grade, price);
-        entityManager.persist(seat);
-        return seat;
-    }
-
-    private TicketSeat persistTicketSeat(Long targetPerformanceId, Long targetLayoutId, Long physicalId,
-                                        String sectionName, String grade, long price) {
-        TicketSeat seat = TicketSeat.createAvailable(targetPerformanceId, targetLayoutId, physicalId,
-                sectionName, grade, price);
         entityManager.persist(seat);
         return seat;
     }

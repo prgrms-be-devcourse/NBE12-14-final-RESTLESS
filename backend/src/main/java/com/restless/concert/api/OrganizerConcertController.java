@@ -102,11 +102,10 @@ public class OrganizerConcertController {
     public List<OrganizerConcertService.SectionPriceInfo> configurePrices(@LoginMember Long userId,
             @PathVariable Long concertId, @Valid @RequestBody SectionPricesRequest request) {
         return concerts.configurePrices(userId, concertId, request.sections().stream()
-                .map(section -> new OrganizerConcertService.SectionPriceInput(section.sectionLabel(), section.displayName(), section.grade(), section.price())).toList());
+                .map(section -> new OrganizerConcertService.SectionPriceInput(section.sectionLabel(), section.grade(), section.price())).toList());
     }
     public record SectionPricesRequest(@NotEmpty List<@Valid SectionPriceRequest> sections) { }
-    public record SectionPriceRequest(@NotBlank @Size(max=50) String sectionLabel, @Size(max=50) String displayName,
-                                      @NotBlank @Size(max=20) String grade,
+    public record SectionPriceRequest(@NotBlank @Size(max=50) String sectionLabel, @NotBlank @Size(max=20) String grade,
                                      @NotNull @Positive Long price) { }
 
     @GetMapping("/{concertId}/layouts")

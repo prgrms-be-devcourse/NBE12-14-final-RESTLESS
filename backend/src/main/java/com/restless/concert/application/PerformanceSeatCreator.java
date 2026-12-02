@@ -7,5 +7,5 @@ import java.util.List;
 public interface PerformanceSeatCreator {
     void create(Long performanceId, Long layoutId, List<SeatSetupLayout.Seat> seats, List<Price> prices);
 
-    record Price(String sectionLabel, String displayName, String grade, long price) { }
+    record Price(String sectionLabel, String grade, long price) { }
 }
