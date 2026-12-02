@@ -22,7 +22,7 @@ def seed_sql():
             + (directory / 'seed.sql').read_text() + extra_venues_sql())
 
 
-# 공연장 선택 화면을 확인할 가상 공연장. 공연과 회차는 만들지 않고 공연장, 구역, 좌석, 배치만 둔다.
+# 공연장 선택 화면을 확인할 가상 공연장과 각 배치의 예매 미리보기 공연·회차.
 # 배치마다 쓰는 구역을 정해 한 공연장에 배치가 여러 개인 경우도 만든다.
 # (공연장 이름, 주소, [(구역 코드, 구역 이름, 층)], 열 수, 열당 좌석 수, [(배치 이름, [쓰는 구역 코드])])
 EXTRA_VENUES = [
@@ -65,6 +65,9 @@ def extra_venues_sql():
                    f"ORDER BY e.section_code, CAST(e.row_label AS UNSIGNED), CAST(e.seat_number AS UNSIGNED);")
         for i, (layout_name, used) in enumerate(layouts, start=1):
             codes = ', '.join(f"'{c}'" for c in used)
+            concert = f'@extra_concert_{n}_{i}'
+            performance = f'@extra_performance_{n}_{i}'
+            title = f'[로컬 샘플] {name} · {layout_name}'
             out.append(f"INSERT INTO venue_layouts (venue_id, layout_code, version, name, status, published_at) "
                        f"VALUES ({v}, 'EXTRA-{n + 1}-{i}', 1, '{layout_name}', 'PUBLISHED', @sample_now);")
             out.append(f"INSERT INTO layout_seats (layout_id, venue_seat_id, venue_id, section_label, row_label, "
@@ -74,6 +77,31 @@ def extra_venues_sql():
                        f"JOIN extra_seats e ON e.section_code = section.code AND e.row_label = seat.row_label "
                        f"AND e.seat_number = seat.seat_number "
                        f"WHERE seat.venue_id = {v} AND section.code IN ({codes});")
+            out.append(f"SET @extra_layout_{n}_{i} = LAST_INSERT_ID();")
+            out.append(f"INSERT INTO concerts (venue_id, seller_id, title, status, created_at, description, "
+                       f"period_start_date, period_end_date, duration_minutes, is_published, published_at, layout_id, "
+                       f"booking_opens_at, ever_published) VALUES ({v}, @sample_seller_id, '{title}', 'SCHEDULED', "
+                       f"@sample_now, '좌석 배치별 미리보기용 로컬 공연', DATE(@sample_now), "
+                       f"DATE(@sample_now + INTERVAL 14 DAY), 120, TRUE, @sample_now, @extra_layout_{n}_{i}, "
+                       f"@sample_now - INTERVAL 1 HOUR, TRUE);")
+            out.append(f"SET {concert} = LAST_INSERT_ID();")
+            out.append(f"INSERT INTO concert_section_prices (concert_id, section_label, grade, price) "
+                       f"SELECT {concert}, sections.section_label, 'R', 100000 FROM "
+                       f"(SELECT DISTINCT section_label FROM layout_seats WHERE layout_id=@extra_layout_{n}_{i}) sections;")
+            out.append(f"INSERT INTO performances (concert_id, venue_id, layout_id, starts_at, booking_opens_at, "
+                       f"booking_closes_at, max_tickets_per_user, status) VALUES ({concert}, {v}, "
+                       f"@extra_layout_{n}_{i}, @sample_now + INTERVAL 8 DAY, @sample_now - INTERVAL 1 HOUR, "
+                       f"@sample_now + INTERVAL 7 DAY, 4, 'SCHEDULED');")
+            out.append(f"SET {performance} = LAST_INSERT_ID();")
+            out.append(f"INSERT INTO performance_seats (performance_id, layout_id, venue_seat_id, grade, price, "
+                       f"status, current_hold_id) SELECT {performance}, @extra_layout_{n}_{i}, seat.venue_seat_id, "
+                       f"price.grade, price.price, 'AVAILABLE', NULL FROM layout_seats seat "
+                       f"JOIN concert_section_prices price ON price.concert_id={concert} "
+                       f"AND price.section_label=seat.section_label WHERE seat.layout_id=@extra_layout_{n}_{i} "
+                       f"AND seat.is_sellable=TRUE;")
+            out.append(f"SELECT '{name}' AS venue, '{layout_name}' AS layout, {concert} AS concert_id, "
+                       f"{performance} AS performance_id, COUNT(*) AS seat_count FROM performance_seats "
+                       f"WHERE performance_id={performance};")
         out.append('DROP TEMPORARY TABLE extra_seats;')
     out.append('COMMIT;')
     out.append('SELECT v.name AS venue, l.name AS layout, COUNT(*) AS seats FROM venues v '

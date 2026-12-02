@@ -67,11 +67,7 @@ sql = [
     "SET NAMES utf8mb4;",
     "SET time_zone = '+00:00';",
     "START TRANSACTION;",
-    "SET @seller = (SELECT id FROM users WHERE email='ticketing-layout-preview@example.invalid' AND status='ACTIVE' AND deleted_at IS NULL LIMIT 1);",
-    "INSERT INTO users (email,password_hash,nickname,role,status,created_at,updated_at) "
-    "SELECT 'ticketing-layout-preview@example.invalid','!login-disabled','좌석 배치 미리보기','ORGANIZER','ACTIVE',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6) "
-    "WHERE @seller IS NULL;",
-    "SET @seller = COALESCE(@seller,LAST_INSERT_ID());",
+    "SET @seller = (SELECT id FROM users WHERE id=901 AND role='ORGANIZER' AND status='ACTIVE' AND deleted_at IS NULL);",
 ]
 
 for capacity in (500, 1000, 5000, 10000):
