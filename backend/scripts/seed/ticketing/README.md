@@ -11,7 +11,7 @@
 ## 준비와 실행
 
 1. `backend/`에서 `PG_PROVIDER=fake ./gradlew bootRun`으로 앱을 한 번 실행해 최신 Flyway 마이그레이션을 적용한다. Java 21과 Docker가 필요하며, 기존 DB의 마이그레이션 오류는 해결한 뒤 진행한다.
-2. 저장소 루트에서 `bash backend/scripts/seed/ticketing/seed.sh`를 실행한다. 기본 샘플 공연 하나를 추가한다. 좌석 배치별 여러 공연을 보려면 `python3 backend/scripts/seed/ticketing/seed_layout_previews.py`를 실행한다. 두 스크립트 모두 저장소 `backend/compose.yaml`의 개발용 MySQL만 사용한다. 별도 `DB_URL`로 앱을 실행했다면 그 DB에는 적재되지 않는다.
+2. 개발용 DB에 공통 로컬 시드의 주최자 ID `901`이 있는지 확인한 뒤, 저장소 루트에서 `bash backend/scripts/seed/ticketing/seed.sh`를 실행한다. 기본 샘플 공연 하나를 추가한다. 좌석 배치별 여러 공연을 보려면 `python3 backend/scripts/seed/ticketing/seed_layout_previews.py`를 실행한다. 두 스크립트 모두 저장소 `backend/compose.yaml`의 개발용 MySQL만 사용한다. 별도 `DB_URL`로 앱을 실행했다면 그 DB에는 적재되지 않는다. 공통 계정이 없다면 루트 시드 스크립트는 DB 데이터를 초기화하므로, 기존 데이터를 보존해야 하는 DB에서는 실행하지 않는다.
 3. 출력된 `concert_id`, `performance_id`, `seat_id`를 사용한다. ID를 고정하거나 추측하지 않는다.
 
 아래 표는 `seed.sh`가 추가하는 기본 100석 예매 샘플 구성이다. 대규모 좌석 배치 미리보기 스크립트는 4개의 공연과 회차를 생성한다.
@@ -20,7 +20,7 @@
 
 | 데이터 | 구성 |
 |---|---|
-| 주최자 | 로그인 불가능한 해시를 가진 시드 전용 ORGANIZER 1명. 기존 회원 권한은 변경하지 않음 |
+| 주최자 | 공통 로컬 시드의 `organizer001@fanq.com` 계정을 공연 등록자로 재사용. 티켓팅 시드는 계정을 추가 생성하지 않음 |
 | 공연장·배치 | 올림픽홀을 참고한 반원형 가상 공연장 1개, A/B/C 구역, 배치 1개 |
 | 물리·배치·판매 좌석 | 구역별 1~5열. A/C는 열당 6석, B는 열당 8석, 총 100석. B구역 5열 1/8번은 접근성 좌석 |
 | 가격 | 각 구역 1열 VIP 총 20석 100,000원, 2~5열 R 총 80석 70,000원 |
@@ -32,7 +32,7 @@
 
 ## 프론트 없이 확인하는 순서
 
-Postman 또는 HTTP 클라이언트로 아래 순서대로 호출한다. 구매자는 기존 계정으로 로그인하거나 `POST /api/auth/signup`으로 가입한 뒤 `POST /api/auth/login`에서 accessToken을 받는다. 시드 주최자는 로그인용 계정이 아니다. 비밀번호·토큰을 Git에 저장하지 않는다.
+Postman 또는 HTTP 클라이언트로 아래 순서대로 호출한다. 구매자는 기존 계정으로 로그인하거나 `POST /api/auth/signup`으로 가입한 뒤 `POST /api/auth/login`에서 accessToken을 받는다. 공연 샘플은 공통 로컬 시드의 주최자 ID 901을 참조한다. 공통 계정이 없는 DB라면 먼저 공통 로컬 시드를 준비해야 한다. 비밀번호·토큰을 Git에 저장하지 않는다.
 
 1. `GET /api/concerts/{concertId}/performances`로 회차를 확인한다.
 2. `GET /api/performances/{performanceId}/seats`에 Bearer 토큰을 붙여 좌석을 확인한다.
