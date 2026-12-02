@@ -2,7 +2,7 @@ import type { TicketSeatInfo } from "@/lib/types";
 
 export const sectionName = (name: string) => name.endsWith("구역") ? name : `${name}구역`;
 
-/** 좌석 배치의 식별 구역을 자연 정렬해 예매 화면용 숫자 이름으로 표시한다. */
+/** 좌석 배치의 식별 구역을 자연 정렬해 화면용 숫자 이름으로 표시한다. */
 export function numberedSectionNames(labels: string[]) {
   const ordered = [...new Set(labels)].sort((left, right) => left.localeCompare(right, "ko", { numeric: true, sensitivity: "base" }));
   return new Map(ordered.map((label, index) => [label, `${index + 1}구역`]));
