@@ -1,12 +1,20 @@
 # 로컬 티켓팅 샘플
 
+## 공연장 선택용 대규모 가상 배치
+
+`python3 backend/scripts/seed/ticketing/seed_layout_previews.py`를 저장소 루트에서 실행하면 로컬 compose MySQL에 500, 1,000, 5,000, 10,000석 배치를 적용한 미리보기 공연과 회차를 만든다. 5,000석은 인접한 방향 구역 2개씩 묶은 뒤 안쪽·바깥쪽으로 나눠 A-1~M-2 총 26구역(대부분 200석, 가장자리 M 구역은 100석)으로 표시한다. 10,000석은 25개 방향 구역을 반경에 따라 3단으로 나눠 A-1~Y-3 총 75구역(약 130~140석씩)으로 표시한다. 이 구역 분할은 첨부 참고 이미지처럼 긴 좌석 구간을 여러 블록으로 나눈 가상 배치다. 500석은 KSPO DOME 가상 직사각형(A/B), 1,000석은 직사각형 전면 무대(10구역) 구성이다. 기존 공연장과 500/1,000석 배치는 재사용하고, 수정된 5,000석은 새 레이아웃 버전과 미리보기 공연으로 추가한다. 이전 미리보기는 보존한다. 공식 시설의 실제 좌석 도면이나 수용 인원을 재현한 것이 아닌 개발용 가상 배치다.
+
+기존 `python3 backend/scripts/seed/ticketing/seed_venues.py`는 공연장·배치만 추가하는 이전 도구이며 실행할 때마다 새 공연장을 추가한다. 새 미리보기에는 위의 `seed_layout_previews.py`를 사용한다.
+
 기존 예매·결제 API를 수동으로 확인할 개발 데이터다. 운영자 생성 API나 부하 테스트 시드가 아니며, 자동 실행되는 Flyway 경로에 넣지 않는다.
 
 ## 준비와 실행
 
-1. `backend/`에서 `PG_PROVIDER=fake ./gradlew bootRun`으로 앱을 실행한다. Java 21과 Docker가 필요하며, 앱 시작 시 Flyway가 현재 스키마를 적용한다. 기존 DB의 마이그레이션 오류는 해결한 뒤 진행한다.
-2. 저장소 루트에서 `bash backend/scripts/seed/ticketing/seed.sh`를 실행한다. 저장소 `backend/compose.yaml`의 개발용 MySQL만 사용한다. 별도 `DB_URL`로 앱을 실행했다면 그 DB에는 적재되지 않는다.
+1. `backend/`에서 `PG_PROVIDER=fake ./gradlew bootRun`으로 앱을 한 번 실행해 최신 Flyway 마이그레이션을 적용한다. Java 21과 Docker가 필요하며, 기존 DB의 마이그레이션 오류는 해결한 뒤 진행한다.
+2. 저장소 루트에서 `bash backend/scripts/seed/ticketing/seed.sh`를 실행한다. 기본 샘플 공연 하나를 추가한다. 좌석 배치별 여러 공연을 보려면 `python3 backend/scripts/seed/ticketing/seed_layout_previews.py`를 실행한다. 두 스크립트 모두 저장소 `backend/compose.yaml`의 개발용 MySQL만 사용한다. 별도 `DB_URL`로 앱을 실행했다면 그 DB에는 적재되지 않는다.
 3. 출력된 `concert_id`, `performance_id`, `seat_id`를 사용한다. ID를 고정하거나 추측하지 않는다.
+
+아래 표는 `seed.sh`가 추가하는 기본 100석 예매 샘플 구성이다. 대규모 좌석 배치 미리보기 스크립트는 4개의 공연과 회차를 생성한다.
 
 기존 공연·회원·예약을 지우거나 덮어쓰지 않는다. 한 번 실행할 때 아래 샘플 묶음을 새로 추가한다. 재실행은 같은 샘플 초기화가 아니라 **별도 샘플 생성**이다. 중간 SQL 오류 시 첫 오류에서 종료하고, 커밋 전 데이터는 연결 종료 시 롤백한다. DB 클라이언트의 `--force`로 직접 실행하지 않는다.
 
