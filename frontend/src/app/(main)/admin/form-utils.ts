@@ -36,7 +36,10 @@ export function imageUrlError(v: string): string | null {
   if (!s) return null;
   if (s.length > 500) return "이미지 주소는 500자 이하로 입력해 주세요.";
   if (/[\s\\]/.test(s)) return "이미지 주소에 공백이나 역슬래시를 넣을 수 없어요.";
-  if (/^https:\/\/[^/@?#]+/i.test(s) || (s.startsWith("/") && !s.startsWith("//"))) return null;
+  if (s.startsWith("/") && !s.startsWith("//")) return null;
+  // 서버처럼 호스트가 있어야 하고, 사용자 정보(user@)는 받지 않는다
+  const host = /^https:\/\//i.test(s) ? s.slice(8).split(/[/?#]/)[0] : "";
+  if (host && !host.includes("@")) return null;
   return "https://로 시작하는 주소나 /로 시작하는 경로를 입력해 주세요.";
 }
 /** 요청에 넣을 이미지 주소. 비어 있으면 null */

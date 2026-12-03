@@ -47,12 +47,8 @@ class AuctionImageApiTest {
     Instant endsAt;
 
     @BeforeEach void setUp() {
-        jdbc.update("DELETE FROM credit_transactions");
-        jdbc.update("DELETE FROM credit_holds");
-        jdbc.update("DELETE FROM auction_results");
-        jdbc.update("DELETE FROM auction_bids");
-        jdbc.update("DELETE FROM auction_images");
-        jdbc.update("DELETE FROM auctions");
+        // assertInvariants()가 지갑 전체를 보므로 앞선 테스트가 남긴 지갑까지 지운다
+        new AuctionFixtures(jdbc).clean();
         organizer = token("ORGANIZER");
         startsAt = Instant.now().plus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.SECONDS);
         endsAt = startsAt.plus(1, ChronoUnit.HOURS);
