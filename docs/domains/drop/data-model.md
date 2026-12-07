@@ -150,6 +150,12 @@ SKU 재고 버킷. SKU 수량은 버킷 합이다
 - gate row lock은 transaction 종료 시 자동 해제된다. TX1과 PG 호출은 이 게이트를 사용하지 않는다.
 - 기존 SKU는 expand migration에서, 새 SKU는 운영자 생성 transaction에서 게이트를 만든다. 작업이 누락 gate를 발견하면 로그와 `drop.queue.gate.missing` 합계를 남기고 별도 짧은 transaction의 INSERT IGNORE로 보완한 뒤 한 번 재시도한다.
 
+## DROP_OPEN_TIME_LOCK
+
+- `id`: PK. 행은 `id = 1` 하나뿐이다 (`V20261207_1000__drop_open_time_lock.sql`, #807).
+- 드롭 등록 트랜잭션이 이 행을 `FOR UPDATE`로 잠근 뒤 같은 `opens_at`의 취소되지 않은 드롭이 있는지 본다. 서버가 여러 대여도 오픈 시각 배정은 한 번에 하나다. 같은 migration이 `drops(opens_at)` 인덱스 `idx_drops_opens_at`을 만든다.
+- 이미 겹친 기존 드롭이 있을 수 있어 UNIQUE 제약 대신 잠금으로 지킨다. 취소된 드롭의 시각을 다시 쓰게 하려는 이유도 있다.
+
 ## 공통 테이블 (Drop 소유 아님)
 
 USERS/Member Profile, ORDERS, ORDER_ITEMS, ORDER_SHIPPING_SNAPSHOTS, PAYMENTS, PAYMENT_REFUNDS
